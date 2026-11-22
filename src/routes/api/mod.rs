@@ -5,8 +5,7 @@ use worker::{console_log, Context, Env, Request, Response};
 use crate::data::Data;
 use crate::auth::api::API;
 use crate::types::{internal, requests, responses};
-use responses::Responses;
-use crate::types::internal::MethodObjects;
+use crate::types::internal::{MethodObjects};
 
 pub async fn handle(
     mut req: Request,
@@ -26,26 +25,26 @@ pub async fn handle(
     };
 
     for (method, args, id) in method_calls {
-        let (method_object, method_type) : (MethodObjects, &str) = method.split_once('/').unwrap_or((None, ""));
+        let (method_object, method_type) = internal::Method::try_from(&method)?.into();
         let method_response: responses::MethodResponse = (
             method,
             match method_object {
                 MethodObjects::Mailbox => {
                     match method_type {
                         "get" => {mailbox::get(&data, &api, args).await?},
-                        _ => {return Response::error(format!("Method not found: {:?}", method_object), 404);}
+                        _ => {return Response::error(format!("Type not found for Mailbox: {}", method_type), 404);}
                     }
                 }
                 MethodObjects::Email => {
                     match method_type {
                         "get" => {email::get(&data, &api, args).await?},
                         "query" => {email::query(&data, &api, args).await?},
-                        _ => {return Response::error(format!("Method not found: {:?}", method_object), 404);}
+                        _ => {return Response::error(format!("Type not found for Email: {}", method_type), 404);}
                     }
                 }
-                _ => {
+                MethodObjects::None => {
                     console_log!("{:?} not found", method_object);
-                    return Response::error(format!("datatype not found: {}", method_type), 404); // TODO
+                    return Response::error("Method not found", 404); // TODO
                 }
             },
             id,

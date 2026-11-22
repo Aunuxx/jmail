@@ -165,7 +165,7 @@ fn days_in_month(year: i64, month: u32) -> u32 {
 
 
 
-fn deserialize_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
+pub fn deserialize_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -186,10 +186,7 @@ where
 pub struct State(pub String);
 
 
-#[derive(Debug)]
-pub enum MethodObjects {
-    None,
-    Mailbox,
-    Email,
-}
+
+
+
 

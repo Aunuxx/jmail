@@ -1,16 +1,44 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
-use crate::types::internal::Id;
+use crate::types::internal::{Id, deserialize_bool};
+use crate::types::filter_conditions::*;
 
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     pub using: Vec<String>,
-    pub method_calls: Vec<(String, serde_json::Value, Id)>, // TODO
+    pub method_calls: Vec<(Method, serde_json::Value, Id)>, // TODO
     pub created_ids: Option<HashMap<Id, Id>>,
 }
 
+
+pub type MethodCall = (
+    #[serde(deserialize_with = "deserialize_method")]
+    Method,
+    serde_json::Value,
+    Id
+);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum MethodObjects {
+    Mailbox,
+    Email,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MethodTypes {
+    Get,
+    Query,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Method {
+    pub object: MethodObjects,
+    pub type_: MethodTypes,
+}
 
 // GET
 #[derive(Debug, Clone, Serialize, Deserialize)]

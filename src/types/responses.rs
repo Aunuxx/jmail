@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
-use crate::types::internal::{Id, State};
+use crate::types::internal::{Id, State, deserialize_bool};
 use crate::types::objects::{Email, Mailbox};
 
 

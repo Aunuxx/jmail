@@ -51,17 +51,24 @@ impl EmailFilterCondition {
             params.push(JsValue::from(in_mailbox.0));
         };
         if let Some(in_mailbox_other_than) = self.in_mailbox_other_than {
-            let l = params.len() + 2;
-            clauses.push(format!("email_mailbox.id NOT IN ({})", "?{}"));
-            params.push(JsValue::from(in_mailbox_other_than)); // TODO
+            let mut l = params.len() + 2;
+            let mut s:String = "email_mailbox.id NOT IN (".to_string();
+            for i in in_mailbox_other_than {
+                s += format!("?{}", l).as_str();
+                params.push(JsValue::from(i.0));
+                l += 1;
+            }
+            s += ")";
+            clauses.push(s);
+
         }
         if let Some(before) = self.before {
             clauses.push(format!("emails.receivedAt < ?{}", params.len() + 2));
-            params.push(JsValue::from(before));
+            params.push(JsValue::from(before.0));
         }
         if let Some(after) = self.after {
             clauses.push(format!("emails.receivedAt >= ?{}", params.len() + 2));
-            params.push(JsValue::from(after));
+            params.push(JsValue::from(after.0));
         }
         if let Some(min_size) = self.min_size {
             clauses.push(format!("emails.size >= ?{}", params.len() + 2));
