@@ -12,7 +12,7 @@ pub async fn handle(
     let path = req.path();
     let data = Data::new(&env)?;
     match path.as_str() {
-        "/.well-known/types" => {
+        "/.well-known/jmap" => {
             session::handle(req, data).await
         }
         "/" => {

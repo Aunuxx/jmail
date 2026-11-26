@@ -80,7 +80,7 @@ impl D1Store {
         let result = statement.all().await?;
         Ok(result.results::<objects::Email>()?)
     }
-    pub async fn query_emails(&self, request: &requests::EmailQueryRequest) -> Result<Vec<Id>> {
+    pub async fn query_emails(&self, _request: &requests::EmailQueryRequest) -> Result<Vec<Id>> {
 
         let statement = self.db.prepare(
             "SELECT DISTINCT id FROM emails
@@ -91,7 +91,7 @@ impl D1Store {
 
             )"
         );
-        let statement = statement.bind(&[
+        let _statement = statement.bind(&[
             // JsValue::from(request.query_request.account_id.0)
         ])?;
         Ok(vec![Id("a".parse()?)])

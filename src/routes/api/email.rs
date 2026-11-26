@@ -5,7 +5,7 @@ use responses::Responses;
 
 type Error = String;
 
-pub async fn get(data: &Data, api: &API, args: serde_json::Value) -> worker::Result<Responses, worker::Error> {
+pub async fn get(data: &Data, api: &API, _args: serde_json::Value) -> worker::Result<Responses, worker::Error> {
     // let get_request: EmailGetRequest = serde_json::from_value(args)?;
     // let emails = data.get_emails(&get_request).await?;
     // console_log!("emails: {:?}", emails);
@@ -19,7 +19,7 @@ pub async fn get(data: &Data, api: &API, args: serde_json::Value) -> worker::Res
 
 pub async fn query(data: &Data, api: &API, args: serde_json::Value) -> Result<Responses, worker::Error> {
     let request: requests::EmailQueryRequest = serde_json::from_value(args)?;
-    let (emails, query_state) = futures::try_join!(
+    let (_emails, query_state) = futures::try_join!(
     data.query_emails(&request),
     data.get_state(&api, "email")
     )?;

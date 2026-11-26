@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::fmt;
+use std::fmt::Formatter;
 use serde::{Deserialize, Serialize};
 use crate::types::internal::{Id, deserialize_bool};
 use crate::types::filter_conditions::*;
@@ -14,7 +16,6 @@ pub struct Request {
 
 
 pub type MethodCall = (
-    #[serde(deserialize_with = "deserialize_method")]
     Method,
     serde_json::Value,
     Id
@@ -25,6 +26,16 @@ pub enum MethodObjects {
     Mailbox,
     Email,
 }
+impl TryFrom<&str> for MethodObjects {
+    type Error = String;
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "Mailbox" => Ok(MethodObjects::Mailbox),
+            "Email" => Ok(MethodObjects::Email),
+            _ => Err(format!("{} is not a valid method object", value)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,11 +44,40 @@ pub enum MethodTypes {
     Query,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+impl TryFrom<&str> for MethodTypes {
+    type Error = String;
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        match value {
+            "get" => Ok(MethodTypes::Get),
+            "query" => Ok(MethodTypes::Query),
+            _ => Err(format!("{} is not a valid method type", value)),
+        }
+    }
+}
+
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Method {
     pub object: MethodObjects,
     pub type_: MethodTypes,
+    pub str: String,
+}
+
+
+impl<'de> Deserialize<'de> for Method {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(deserializer)?;
+        let (object, type_) = s
+            .split_once('/')
+            .unwrap_or(("", ""));
+        let object = MethodObjects::try_from(object).map_err(serde::de::Error::custom)?;
+        let type_ = MethodTypes::try_from(type_).map_err(serde::de::Error::custom)?;
+        Ok(Method {
+            object,
+            type_,
+            str: s,
+        })
+    }
 }
 
 // GET

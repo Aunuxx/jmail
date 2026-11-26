@@ -5,7 +5,7 @@ use worker::{console_log, Context, Env, Request, Response};
 use crate::data::Data;
 use crate::auth::api::API;
 use crate::types::{internal, requests, responses};
-use crate::types::internal::{MethodObjects};
+use crate::types::requests::{MethodObjects, MethodTypes};
 
 pub async fn handle(
     mut req: Request,
@@ -25,27 +25,27 @@ pub async fn handle(
     };
 
     for (method, args, id) in method_calls {
-        let (method_object, method_type) = internal::Method::try_from(&method)?.into();
+        console_log!("{:?}", method.str);
         let method_response: responses::MethodResponse = (
-            method,
-            match method_object {
+            method.str,
+            match method.object {
                 MethodObjects::Mailbox => {
-                    match method_type {
-                        "get" => {mailbox::get(&data, &api, args).await?},
-                        _ => {return Response::error(format!("Type not found for Mailbox: {}", method_type), 404);}
+                    match method.type_ {
+                        MethodTypes::Get => {mailbox::get(&data, &api, args).await?},
+                        _ => {return Response::error(format!("Type not found for Mailbox: {:?}", method.type_), 404);}
                     }
                 }
                 MethodObjects::Email => {
-                    match method_type {
-                        "get" => {email::get(&data, &api, args).await?},
-                        "query" => {email::query(&data, &api, args).await?},
-                        _ => {return Response::error(format!("Type not found for Email: {}", method_type), 404);}
+                    match method.type_ {
+                        MethodTypes::Get => {email::get(&data, &api, args).await?},
+                        MethodTypes::Query => {email::query(&data, &api, args).await?},
+                        // _ => {return Response::error(format!("Type not found for Email: {:?}", method.type_), 404);}
                     }
                 }
-                MethodObjects::None => {
-                    console_log!("{:?} not found", method_object);
-                    return Response::error("Method not found", 404); // TODO
-                }
+                // _ => {
+                //     console_log!("{:?} not found", method.object);
+                //     return Response::error("Method not found", 404); // TODO
+                // }
             },
             id,
         );
