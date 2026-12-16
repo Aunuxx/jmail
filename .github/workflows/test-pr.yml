@@ -1,0 +1,49 @@
+name: Test Worker (PR)
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wrangler-local-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Apply local D1 migrations
+        run: npx --yes wrangler@4 d1 migrations apply jmail-d1 --local
+
+      - name: Start local Worker and smoke test
+        run: |
+          set -eu
+          npx --yes wrangler@4 dev --local --ip 127.0.0.1 --port 8787 > /tmp/wrangler-dev.log 2>&1 &
+
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:8787/ >/dev/null; then
+              echo "Local Worker responded successfully."
+              exit 0
+            fi
+            sleep 2
+          done
+
+          cat /tmp/wrangler-dev.log
+          echo "Local Worker did not become ready in time."
+          exit 1
