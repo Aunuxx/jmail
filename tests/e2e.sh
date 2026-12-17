@@ -18,11 +18,11 @@ npx --yes wrangler@4 d1 execute jmail-d1 --local --file tests/seed.sql
 npx --yes wrangler@4 dev --local --ip 127.0.0.1 --port "${PORT}" >"${LOG_FILE}" 2>&1 &
 WRANGLER_PID=$!
 
-for attempt in $(seq 1 60); do
+for attempt in $(seq 1 150); do
     if curl --fail --silent "${BASE_URL}/" >/dev/null; then
         break
     fi
-    if [[ "${attempt}" == "60" ]]; then
+    if [[ "${attempt}" == "150" ]]; then
         cat "${LOG_FILE}"
         exit 1
     fi

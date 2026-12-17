@@ -31,6 +31,9 @@ jobs:
       - name: Apply local D1 migrations
         run: npx --yes wrangler@4 d1 migrations apply jmail-d1 --local
 
+      - name: Install Worker build tool
+        run: cargo install -q "worker-build@^0.8"
+
       - name: Run Rust tests
         run: cargo test
 
