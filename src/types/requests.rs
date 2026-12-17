@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::fmt;
-use std::fmt::Formatter;
 use serde::{Deserialize, Serialize};
 use crate::types::internal::{Id, deserialize_bool};
 use crate::types::filter_conditions::*;
@@ -25,6 +23,8 @@ pub type MethodCall = (
 pub enum MethodObjects {
     Mailbox,
     Email,
+    Core,
+    Unknown,
 }
 impl TryFrom<&str> for MethodObjects {
     type Error = String;
@@ -32,7 +32,8 @@ impl TryFrom<&str> for MethodObjects {
         match value {
             "Mailbox" => Ok(MethodObjects::Mailbox),
             "Email" => Ok(MethodObjects::Email),
-            _ => Err(format!("{} is not a valid method object", value)),
+            "Core" => Ok(MethodObjects::Core),
+            _ => Ok(MethodObjects::Unknown),
         }
     }
 }
@@ -42,6 +43,16 @@ impl TryFrom<&str> for MethodObjects {
 pub enum MethodTypes {
     Get,
     Query,
+    Echo,
+    Changes,
+    Set,
+    Copy,
+    Import,
+    Parse,
+    Validate,
+    Upload,
+    Submission,
+    Unknown,
 }
 
 impl TryFrom<&str> for MethodTypes {
@@ -50,7 +61,16 @@ impl TryFrom<&str> for MethodTypes {
         match value {
             "get" => Ok(MethodTypes::Get),
             "query" => Ok(MethodTypes::Query),
-            _ => Err(format!("{} is not a valid method type", value)),
+            "echo" => Ok(MethodTypes::Echo),
+            "changes" => Ok(MethodTypes::Changes),
+            "set" => Ok(MethodTypes::Set),
+            "copy" => Ok(MethodTypes::Copy),
+            "import" => Ok(MethodTypes::Import),
+            "parse" => Ok(MethodTypes::Parse),
+            "validate" => Ok(MethodTypes::Validate),
+            "upload" => Ok(MethodTypes::Upload),
+            "submission" => Ok(MethodTypes::Submission),
+            _ => Ok(MethodTypes::Unknown),
         }
     }
 }
@@ -115,12 +135,19 @@ pub struct EmailGetRequest {
 #[serde(rename_all = "camelCase")]
 pub struct QueryRequest {
     pub account_id: Id,
-    pub filter: FilterOpCo,
+    #[serde(default)]
+    pub filter: Option<FilterOpCo>,
+    #[serde(default)]
     pub sort: Option<Vec<Comparator>>,
+    #[serde(default)]
     pub position: i32,
+    #[serde(default)]
     pub anchor: Option<Id>,
+    #[serde(default)]
     pub anchor_offset: Option<i32>,
-    pub limit: u32,
+    #[serde(default)]
+    pub limit: Option<u32>,
+    #[serde(default)]
     #[serde(deserialize_with = "deserialize_bool")]
     pub calculate_total: bool,
 }
@@ -176,6 +203,58 @@ pub struct Comparator {
 pub struct EmailQueryRequest {
     #[serde(flatten)]
     pub query_request: QueryRequest,
+    #[serde(default)]
     #[serde(deserialize_with = "deserialize_bool")]
     pub collapse_threads: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_core_and_mail_method_names() {
+        let method: Method = serde_json::from_value(serde_json::json!("Core/echo")).unwrap();
+        assert!(matches!(method.object, MethodObjects::Core));
+        assert!(matches!(method.type_, MethodTypes::Echo));
+
+        let mailbox: Method = serde_json::from_value(serde_json::json!("Mailbox/get")).unwrap();
+        assert!(matches!(mailbox.object, MethodObjects::Mailbox));
+        assert!(matches!(mailbox.type_, MethodTypes::Get));
+    }
+
+    #[test]
+    fn unknown_methods_are_preserved_as_unknown() {
+        let method: Method = serde_json::from_value(serde_json::json!("Future/change")).unwrap();
+        assert!(matches!(method.object, MethodObjects::Unknown));
+        assert!(matches!(method.type_, MethodTypes::Unknown));
+        assert_eq!(method.str, "Future/change");
+    }
+
+    #[test]
+    fn deserializes_get_request_with_optional_fields() {
+        let request: GetRequest = serde_json::from_value(serde_json::json!({
+            "accountId": "a",
+            "ids": ["mb1", "mb2"],
+            "properties": ["id", "name"]
+        })).unwrap();
+        assert_eq!(request.account_id.as_str(), "a");
+        assert_eq!(request.ids.unwrap().len(), 2);
+    }
+
+    #[test]
+    fn deserializes_email_query_request() {
+        let request: EmailQueryRequest = serde_json::from_value(serde_json::json!({
+            "accountId": "a",
+            "filter": {"inMailbox": "mb1"},
+            "position": 0,
+            "limit": 25,
+            "calculateTotal": true,
+            "collapseThreads": false
+        })).unwrap();
+        assert_eq!(request.query_request.account_id.as_str(), "a");
+        assert_eq!(request.query_request.limit, Some(25));
+        assert!(request.query_request.calculate_total);
+        assert!(!request.collapse_threads);
+    }
 }

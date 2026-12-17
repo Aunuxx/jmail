@@ -185,6 +185,51 @@ where
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State(pub String);
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn id_accepts_valid_rfc_jmap_chars() {
+        assert_eq!(Id::try_from("abc-123_X".to_owned()).unwrap().as_str(), "abc-123_X");
+    }
+
+    #[test]
+    fn id_rejects_empty_long_and_invalid_values() {
+        assert!(Id::try_from(String::new()).is_err());
+        assert!(Id::try_from("a".repeat(255)).is_err());
+        assert!(Id::try_from("bad/id".to_owned()).is_err());
+    }
+
+    #[test]
+    fn utc_date_accepts_valid_shapes() {
+        assert!(UTCDate::try_from("2026-01-01T00:00:00Z".to_owned()).is_ok());
+        assert!(UTCDate::try_from("2024-02-29T23:59:59.123Z".to_owned()).is_ok());
+    }
+
+    #[test]
+    fn utc_date_rejects_invalid_shapes_and_values() {
+        assert!(UTCDate::try_from("2026-02-29T00:00:00Z".to_owned()).is_err());
+        assert!(UTCDate::try_from("2026-13-01T00:00:00Z".to_owned()).is_err());
+        assert!(UTCDate::try_from("2026-01-01 00:00:00Z".to_owned()).is_err());
+        assert!(UTCDate::try_from("2026-01-01T24:00:00Z".to_owned()).is_err());
+    }
+
+    #[test]
+    fn deserializes_json_and_number_booleans() {
+        assert!(serde_json::from_value::<TestBool>(serde_json::json!({"value": true})).unwrap().value);
+        assert!(serde_json::from_value::<TestBool>(serde_json::json!({"value": 1})).unwrap().value);
+        assert!(!serde_json::from_value::<TestBool>(serde_json::json!({"value": 0})).unwrap().value);
+    }
+
+    #[derive(Deserialize)]
+    struct TestBool {
+        #[serde(deserialize_with = "deserialize_bool")]
+        #[allow(dead_code)]
+        value: bool,
+    }
+}
+
 
 
 

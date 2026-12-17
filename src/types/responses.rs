@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use crate::types::internal::{Id, State, deserialize_bool};
 use crate::types::objects::{Email, Mailbox};
-use crate::types::requests::Method;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +25,15 @@ pub struct QueryResponse {
     pub limit: Option<u32>
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MethodError {
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -33,6 +41,8 @@ pub enum Responses {
     MailboxGetResponse(GetResponse<Mailbox>),
     EmailGetResponse(GetResponse<Email>),
     QueryResponse(QueryResponse),
+    EchoResponse(serde_json::Value),
+    ErrorResponse(MethodError),
 }
 
 pub type MethodResponse = (
@@ -47,4 +57,37 @@ pub struct Response {
     pub method_responses: Vec<MethodResponse>,
     pub created_ids: Option<HashMap<Id, Id>>,
     pub session_state: State,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn method_error_serializes_type_field() {
+        let error = Responses::ErrorResponse(MethodError {
+            type_: "unknownMethod".to_owned(),
+            description: Some("Not supported".to_owned()),
+        });
+        let value = serde_json::to_value(error).unwrap();
+        assert_eq!(value["type"], "unknownMethod");
+        assert_eq!(value["description"], "Not supported");
+    }
+
+    #[test]
+    fn query_response_serializes_account_and_ids() {
+        let response = QueryResponse {
+            account_id: Id("a".to_owned()),
+            query_state: State("1".to_owned()),
+            can_calculate_changes: false,
+            position: 0,
+            ids: vec![Id("email1".to_owned())],
+            total: Some(1),
+            limit: Some(25),
+        };
+        let value = serde_json::to_value(response).unwrap();
+        assert_eq!(value["accountId"], "a");
+        assert_eq!(value["queryState"], "1");
+        assert_eq!(value["ids"][0], "email1");
+    }
 }
