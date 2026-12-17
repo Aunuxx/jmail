@@ -166,7 +166,6 @@ impl EmailFilterCondition {
                 }
             }
         }
-
         SQLFilter {
             clauses,
             params,

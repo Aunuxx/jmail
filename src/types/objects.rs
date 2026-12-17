@@ -11,7 +11,7 @@ pub struct Account {
     #[serde(deserialize_with = "deserialize_bool")]
     pub can_read: bool,
     #[serde(deserialize_with = "deserialize_bool")]
-    can_write: bool,
+    pub can_write: bool,
     #[serde(deserialize_with = "deserialize_bool")]
     can_delete: bool,
 }
@@ -178,4 +178,169 @@ pub struct Email {
     #[serde(deserialize_with = "deserialize_bool")]
     pub has_attachment: bool,
     pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct D1Email {
+    pub id: Id,
+    pub blob_id: Id,
+    pub thread_id: Id,
+    pub mailbox_ids: String,
+    pub keywords: String,
+    pub size: u32,
+    pub received_at: UTCDate,
+    pub message_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub references: Option<String>,
+    pub sender: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub cc: Option<String>,
+    pub bcc: Option<String>,
+    pub reply_to: Option<String>,
+    pub subject: Option<String>,
+    pub sent_at: Option<UTCDate>,
+    pub body_structure: String,
+    pub body_values: String,
+    pub text_body: String,
+    pub html_body: String,
+    pub attachments: String,
+    #[serde(deserialize_with = "deserialize_bool")]
+    pub has_attachment: bool,
+    pub preview: Option<String>,
+}
+
+impl From<D1Email> for Email {
+    fn from(email: D1Email) -> Self {
+        let parse_map = |value: &str| -> HashMap<String, bool> {
+            serde_json::from_str(value).unwrap_or_default()
+        };
+        let parse_id_map = |value: &str| -> HashMap<Id, bool> {
+            serde_json::from_str::<HashMap<String, bool>>(value)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(id, value)| Id::try_from(id).ok().map(|id| (id, value)))
+                .collect()
+        };
+        let parse_string_vec = |value: Option<String>| -> Option<Vec<String>> {
+            value.and_then(|value| serde_json::from_str(&value).ok())
+        };
+        let parse_body_parts = |value: &str| -> Vec<EmailBodyPart> {
+            serde_json::from_str(value).unwrap_or_default()
+        };
+        let body_values = serde_json::from_str(&email.body_values).unwrap_or_default();
+
+        Email {
+            id: email.id,
+            blob_id: email.blob_id,
+            thread_id: email.thread_id,
+            mailbox_ids: parse_id_map(&email.mailbox_ids),
+            keywords: parse_map(&email.keywords),
+            size: email.size,
+            received_at: email.received_at,
+            message_id: parse_string_vec(email.message_id),
+            in_reply_to: parse_string_vec(email.in_reply_to),
+            references: parse_string_vec(email.references),
+            sender: parse_string_vec(email.sender),
+            from: parse_string_vec(email.from),
+            to: parse_string_vec(email.to),
+            cc: parse_string_vec(email.cc),
+            bcc: parse_string_vec(email.bcc),
+            reply_to: parse_string_vec(email.reply_to),
+            subject: email.subject,
+            sent_at: email.sent_at,
+            body_structure: EmailBodyPart {
+                part_id: Some(email.body_structure),
+                blob_id: None,
+                size: email.size,
+                headers: vec![],
+                name: None,
+                part_type: "application/octet-stream".to_owned(),
+                charset: None,
+                disposition: None,
+                cid: None,
+                language: None,
+                location: None,
+                sub_parts: None,
+            },
+            body_values,
+            text_body: parse_body_parts(&email.text_body),
+            html_body: parse_body_parts(&email.html_body),
+            attachments: parse_body_parts(&email.attachments),
+            has_attachment: email.has_attachment,
+            preview: email.preview.unwrap_or_default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+        use super::*;
+
+    #[test]
+        fn mailbox_rights_round_trip_all_bits() {
+            for value in 0_u8..=255 {
+                let rights = MailboxRights::from(value);
+                assert_eq!(u8::from(rights), value);
+            }
+        }
+
+    #[test]
+        fn d1_mailbox_converts_to_jmap_mailbox() {
+            let row = D1Mailbox {
+                id: Id("mb1".to_owned()),
+                account_id: Id("a".to_owned()),
+                name: "Inbox".to_owned(),
+                parent_id: None,
+                roll: None,
+                sort_order: 1,
+                total_emails: 2,
+                unread_emails: 1,
+                total_threads: 2,
+                unread_threads: 1,
+                my_rights: 255,
+                is_subscribed: true,
+            };
+            let mailbox = Mailbox::from(row);
+            assert_eq!(mailbox.id.as_str(), "mb1");
+            assert_eq!(mailbox.total_emails, 2);
+            assert!(mailbox.my_rights.may_submit);
+        }
+
+    #[test]
+        fn d1_email_converts_json_fields() {
+            let row = D1Email {
+                id: Id("email1".to_owned()),
+                blob_id: Id("blob1".to_owned()),
+                thread_id: Id("thread1".to_owned()),
+                mailbox_ids: r#"{"mb1":true}"#.to_owned(),
+                keywords: r#"{"$seen":false}"#.to_owned(),
+                size: 12,
+                received_at: UTCDate("2026-01-01T00:00:00Z".to_owned()),
+                message_id: Some(r#"["message@example.com"]"#.to_owned()),
+                in_reply_to: None,
+                references: None,
+                sender: None,
+                from: Some(r#"["sender@example.com"]"#.to_owned()),
+                to: None,
+                cc: None,
+                bcc: None,
+                reply_to: None,
+                subject: Some("Test".to_owned()),
+                sent_at: None,
+                body_structure: "part1".to_owned(),
+                body_values: "{}".to_owned(),
+                text_body: "[]".to_owned(),
+                html_body: "[]".to_owned(),
+                attachments: "[]".to_owned(),
+                has_attachment: false,
+                preview: Some("Preview".to_owned()),
+            };
+            let email = Email::from(row);
+            assert_eq!(email.id.as_str(), "email1");
+            assert_eq!(email.mailbox_ids.get(&Id("mb1".to_owned())), Some(&true));
+            assert_eq!(email.subject.as_deref(), Some("Test"));
+            assert_eq!(email.preview, "Preview");
+        }
 }

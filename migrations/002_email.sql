@@ -54,5 +54,5 @@ CREATE TABLE IF NOT EXISTS email_mailbox (
     isFlagged BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (email_id, mailbox_id),
     FOREIGN KEY (email_id) REFERENCES emails(id),
-    FOREIGN KEY (mailbox_id) REFERENCES accounts(id)
+    FOREIGN KEY (mailbox_id) REFERENCES mailboxes(id)
 );

@@ -1,4 +1,4 @@
-use worker::{Context, Env, Request, Response};
+use worker::{Method, Request, Response};
 use serde_json::{json, Map};
 use crate::data::Data;
 use crate::auth::api::API;
@@ -7,6 +7,9 @@ pub async fn handle(
     req: Request,
     data: Data
 ) -> worker::Result<Response> {
+    if !matches!(req.method(), Method::Get | Method::Head) {
+        return Response::error("JMAP session discovery requires GET or HEAD", 405);
+    }
     let api = match API::try_new(&req) {
         Some(api) => api,
         None => return Response::error("API format invalid", 401),
@@ -21,6 +24,15 @@ pub async fn handle(
     };
 
     let state = data.get_state(&api, "session").await?;
+    let request_url = req.url()?.to_string();
+    let origin = match request_url.find("://") {
+        Some(scheme_end) => {
+            let rest = &request_url[scheme_end + 3..];
+            let scheme = &request_url[..scheme_end + 3];
+            format!("{}{}", scheme, rest.split('/').next().unwrap_or(""))
+        }
+        None => request_url,
+    };
 
     let mut account_map = Map::new();
 
@@ -29,10 +41,24 @@ pub async fn handle(
             account.id,
             json!({
                 "name": account.email,
-                "isReadOnly": !account.can_read,
+                "isReadOnly": !account.can_write,
                 "isPersonal": true,
                 "accountCapabilities": {
-                    "urn:ietf:params:types:mail": {}
+                    "urn:ietf:params:jmap:mail": {
+                        "maxMailboxesPerMailbox": null,
+                        "maxMailboxDepth": null,
+                        "maxSizeMailboxName": 255,
+                        "maxSizeAttachmentsPerEmail": 50000000,
+                        "emailQuerySortOptions": [
+                            "receivedAt",
+                            "size",
+                            "from",
+                            "to",
+                            "subject",
+                            "sentAt"
+                        ],
+                        "mayCreateTopLevelMailbox": account.can_write
+                    }
                 }
             }),
         );
@@ -40,7 +66,7 @@ pub async fn handle(
     let response =
         json!({
             "capabilities": {
-                "urn:ietf:params:types:core": {
+                "urn:ietf:params:jmap:core": {
                     "maxSizeUpload": 50000000,
                     "maxConcurrentUpload": 4,
                     "maxSizeRequest": 10000000,
@@ -50,14 +76,17 @@ pub async fn handle(
                     "maxObjectsInSet": 500,
                     "collationAlgorithms": []
                 },
+                "urn:ietf:params:jmap:mail": {}
             },
             "accounts": account_map,
-            "primaryAccounts": { "urn:ietf:params:types:mail": primary.id },
+            "primaryAccounts": {
+                "urn:ietf:params:jmap:mail": primary.id
+            },
             "username": primary.email,
-            "apiUrl": "http://192.168.1.33:8787/api",
-            "downloadUrl": "http://192.168.1.33:8787/download/{accountId}/{blobId}/{name}?accept={type}",
-            "uploadUrl": "http://192.168.1.33:8787/upload/{accountId}/",
-            "eventSourceUrl": "http://192.168.1.33:8787/eventsource/?types={types}&closeafter={closeafter}&ping={ping}",
+            "apiUrl": format!("{origin}/api"),
+            "downloadUrl": format!("{origin}/download/{{accountId}}/{{blobId}}/{{name}}?accept={{type}}"),
+            "uploadUrl": format!("{origin}/upload/{{accountId}}/"),
+            "eventSourceUrl": null,
             "state": state,
         });
 

@@ -31,19 +31,11 @@ jobs:
       - name: Apply local D1 migrations
         run: npx --yes wrangler@4 d1 migrations apply jmail-d1 --local
 
-      - name: Start local Worker and smoke test
-        run: |
-          set -eu
-          npx --yes wrangler@4 dev --local --ip 127.0.0.1 --port 8787 > /tmp/wrangler-dev.log 2>&1 &
+      - name: Install Worker build tool
+        run: cargo install -q "worker-build@^0.8"
 
-          for attempt in $(seq 1 60); do
-            if curl --fail --silent http://127.0.0.1:8787/ >/dev/null; then
-              echo "Local Worker responded successfully."
-              exit 0
-            fi
-            sleep 2
-          done
+      - name: Run Rust tests
+        run: cargo test
 
-          cat /tmp/wrangler-dev.log
-          echo "Local Worker did not become ready in time."
-          exit 1
+      - name: Run route E2E tests
+        run: bash tests/e2e.sh

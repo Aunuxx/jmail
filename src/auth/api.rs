@@ -9,18 +9,37 @@ pub struct API {
 }
 
 impl API {
+    pub fn from_token(token: &str) -> Self {
+        let digest = Sha256::digest(token.as_bytes()).into();
+        Self { hash: digest }
+    }
+
     pub fn try_new(req: &Request) -> Option<Self> {
-        let auth_header = match req.headers().get("Authorization").unwrap() {
-            Some(header) => header,
-            None => return None,
+        let auth_header = match req.headers().get("Authorization") {
+            Ok(Some(header)) => header,
+            Ok(None) => return None,
+            Err(_) => return None,
         };
         let token = match auth_header.strip_prefix("Bearer ") {
             Some(t) => t.trim(),
             None => return None,
         };
-        let digest = Sha256::digest(token.as_bytes()).into();
-        Some(Self { hash: digest })
+        Some(Self::from_token(token))
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_hash_is_stable_sha256() {
+        let api = API::from_token("a");
+        assert_eq!(
+            hex::encode(api.hash),
+            "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+        );
+    }
 }
 

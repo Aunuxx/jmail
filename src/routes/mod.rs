@@ -2,6 +2,7 @@ use worker::*;
 use crate::data::Data;
 mod session;
 pub mod api;
+mod blob;
 // pub mod upload;
 // pub mod download;
 
@@ -21,12 +22,12 @@ pub async fn handle(
         "/api" => {
             api::handle(req, data).await
         }
-        // _ if path.starts_with("/upload/") => {
-        //     upload::handle(req, env, ctx).await
-        // }
-        // _ if path.starts_with("/download/") => {
-        //     download::handle(req, env, ctx).await
-        // }
+        _ if path.starts_with("/upload/") => {
+            blob::upload(req, data).await
+        }
+        _ if path.starts_with("/download/") => {
+            blob::download(req, data).await
+        }
         _ => Response::error("Not found", 404),
     }
 }
