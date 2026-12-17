@@ -1,6 +1,6 @@
 # Agent Guide
 
-Do not create pull requests or create issues. You can only push to branches specifically for AI and prefixed with ai/ or {ai_name}/. Prompt to create any branches. Refuse to continue until an ai/ or {ai_name}/ branch is in use. You cannot review or merge any pull requests. A human must review PRs.
+Do not create pull requests or create issues however, you can create draft PRs and issues and send the link to the user to validate. You can only push to branches specifically for AI and prefixed with `ai/` or `{ai_name}/`, where `{ai_name}` is the AI agent name. Examples include `copilot/core`, `copilot/code`, `claude/core`, and `codex/core`. Prompt to create any branches. Refuse to continue until an allowed AI branch is in use. You cannot review or merge any pull requests. A human must review PRs.
 
 ## Project purpose
 
