@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(cargo check *)",
+      "Bash(cargo test)"
+    ]
+  },
+  "$version": 4,
+  "fastModel": "openai:qwen/qwen3-4b-2507\u0000http://127.0.0.1:1234/v1"
+}
