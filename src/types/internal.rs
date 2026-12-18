@@ -1,9 +1,8 @@
-use std::hash::Hash;
-use serde::Serialize;
 use serde::Deserialize;
+use serde::Serialize;
+use std::hash::Hash;
 use worker::wasm_bindgen::JsValue;
 // TODO: Add EmailAddress struct?
-
 
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -22,8 +21,12 @@ impl TryFrom<String> for Id {
         if value.is_empty() {
             return Err("Id cannot be empty".into());
         }
-        if  value.len() > 254 {
-            return Err(format!("Id cannot be longer than 255 characters, got {}", value.len()).into());
+        if value.len() > 255 {
+            return Err(format!(
+                "Id cannot be longer than 255 characters, got {}",
+                value.len()
+            )
+            .into());
         }
         for ch in value.chars() {
             if !ch.is_ascii_alphanumeric() && ch != '-' && ch != '_' {
@@ -33,7 +36,6 @@ impl TryFrom<String> for Id {
                 ));
             }
         }
-
 
         Ok(Self(value))
     }
@@ -52,16 +54,10 @@ impl<'de> Deserialize<'de> for Id {
     }
 }
 
-
-#[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-#[serde(transparent)]
-pub struct Date(String);
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct UTCDate(pub String); // TODO
-
 
 impl TryFrom<String> for UTCDate {
     type Error = String;
@@ -84,7 +80,13 @@ impl TryFrom<String> for UTCDate {
             _ => false,
         };
         // Fixed separators: dashes, T, colons.
-        if !tail_ok || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' {
+        if !tail_ok
+            || b[4] != b'-'
+            || b[7] != b'-'
+            || b[10] != b'T'
+            || b[13] != b':'
+            || b[16] != b':'
+        {
             return Err(format!(
                 "UTCDate has wrong structure, expected YYYY-MM-DDTHH:MM:SS[.fff]Z, got {:?}",
                 s
@@ -129,9 +131,7 @@ impl TryFrom<String> for UTCDate {
             ));
         }
         if hour > 23 {
-            return Err(format!(
-                "UTCDate hour must be 0..=23, got {hour} in {s:?}"
-            ));
+            return Err(format!("UTCDate hour must be 0..=23, got {hour} in {s:?}"));
         }
         if minute > 59 {
             return Err(format!(
@@ -163,8 +163,6 @@ fn days_in_month(year: i64, month: u32) -> u32 {
     }
 }
 
-
-
 pub fn deserialize_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -181,7 +179,6 @@ where
     }
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State(pub String);
 
@@ -191,13 +188,17 @@ mod tests {
 
     #[test]
     fn id_accepts_valid_rfc_jmap_chars() {
-        assert_eq!(Id::try_from("abc-123_X".to_owned()).unwrap().as_str(), "abc-123_X");
+        assert_eq!(
+            Id::try_from("abc-123_X".to_owned()).unwrap().as_str(),
+            "abc-123_X"
+        );
     }
 
     #[test]
     fn id_rejects_empty_long_and_invalid_values() {
         assert!(Id::try_from(String::new()).is_err());
-        assert!(Id::try_from("a".repeat(255)).is_err());
+        assert!(Id::try_from("a".repeat(255)).is_ok());
+        assert!(Id::try_from("a".repeat(256)).is_err());
         assert!(Id::try_from("bad/id".to_owned()).is_err());
     }
 
@@ -217,9 +218,21 @@ mod tests {
 
     #[test]
     fn deserializes_json_and_number_booleans() {
-        assert!(serde_json::from_value::<TestBool>(serde_json::json!({"value": true})).unwrap().value);
-        assert!(serde_json::from_value::<TestBool>(serde_json::json!({"value": 1})).unwrap().value);
-        assert!(!serde_json::from_value::<TestBool>(serde_json::json!({"value": 0})).unwrap().value);
+        assert!(
+            serde_json::from_value::<TestBool>(serde_json::json!({"value": true}))
+                .unwrap()
+                .value
+        );
+        assert!(
+            serde_json::from_value::<TestBool>(serde_json::json!({"value": 1}))
+                .unwrap()
+                .value
+        );
+        assert!(
+            !serde_json::from_value::<TestBool>(serde_json::json!({"value": 0}))
+                .unwrap()
+                .value
+        );
     }
 
     #[derive(Deserialize)]
@@ -229,9 +242,3 @@ mod tests {
         value: bool,
     }
 }
-
-
-
-
-
-

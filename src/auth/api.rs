@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use worker::{Request};
-
+use worker::Request;
 
 #[derive(Serialize, Deserialize)]
 pub struct API {
@@ -26,7 +25,6 @@ impl API {
         };
         Some(Self::from_token(token))
     }
-
 }
 
 #[cfg(test)]
@@ -42,4 +40,3 @@ mod tests {
         );
     }
 }
-

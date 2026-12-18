@@ -1,7 +1,7 @@
-use std::collections::HashMap;
-use serde::{Deserialize, Serialize};
 use crate::types::internal::{Id, State, deserialize_bool};
 use crate::types::objects::{Email, Mailbox};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,8 +21,10 @@ pub struct QueryResponse {
     pub can_calculate_changes: bool,
     pub position: u32,
     pub ids: Vec<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u32>,
-    pub limit: Option<u32>
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,7 +36,6 @@ pub struct MethodError {
     pub description: Option<String>,
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Responses {
@@ -43,13 +44,10 @@ pub enum Responses {
     QueryResponse(QueryResponse),
     EchoResponse(serde_json::Value),
     ErrorResponse(MethodError),
+    JsonResponse(serde_json::Value),
 }
 
-pub type MethodResponse = (
-    String,
-    Responses,
-    Id,
-);
+pub type MethodResponse = (String, Responses, Id);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
