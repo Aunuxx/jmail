@@ -13,6 +13,16 @@ impl API {
         Self { hash: digest }
     }
 
+    /// Rebuilds the API identity from the hex hash stored on an account row.
+    /// Inbound mail has no bearer token to hash, but state changes still have
+    /// to be recorded against the account's own API key.
+    pub fn from_stored_hex(hash: &str) -> Option<Self> {
+        let bytes = hex::decode(hash).ok()?;
+        Some(Self {
+            hash: bytes.try_into().ok()?,
+        })
+    }
+
     pub fn try_new(req: &Request) -> Option<Self> {
         let auth_header = match req.headers().get("Authorization") {
             Ok(Some(header)) => header,

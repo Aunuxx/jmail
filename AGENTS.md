@@ -1,6 +1,14 @@
 # Agent Guide
 
-Do not create pull requests or issues. Instead, send the user a compare link for a pull request and a `new` link for an issue so they can create it after review. You can only push to branches specifically for AI and prefixed with `ai/` or `{ai_name}/`, where `{ai_name}` is the AI agent name. Examples include `copilot/core`, `copilot/code`, `claude/core`, and `codex/core`. Prompt to create any branches. Refuse to continue until an allowed AI branch is in use. You cannot review or merge any pull requests. A human must review PRs and issues.
+Do not create pull requests or issues. Instead, send the user a ready-to-fill link so they can create it after review.
+Build the pull request link as `https://github.com/{owner}/{repo}/compare/{base}...{head}?expand=1&title={url-encoded-title}&body={url-encoded-body}`. `{base}` is the target branch (usually `main`) and `{head}` is the AI branch to merge; `expand=1` opens the PR creation form, and the `title` and `body` query parameters pre-fill it. URL-encode `title` and `body` (newlines in the body become `%0A`).
+For issues, use `https://github.com/{owner}/{repo}/issues/new?title={url-encoded-title}&body={url-encoded-body}`.
+You can only push to branches specifically for AI and prefixed with `ai/` or `{ai_name}/`, where `{ai_name}` is the AI agent name.
+Examples include `copilot/core`, `copilot/code`, `claude/core`, and `codex/core`.
+Prompt to create any branches.
+Refuse to continue until an allowed AI branch is in use.
+You cannot review or merge any pull requests.
+A human must review PRs and issues.
 
 ## Project purpose
 

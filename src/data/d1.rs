@@ -12,6 +12,15 @@ struct ThreadEmailRow {
     email_id: Id,
 }
 
+/// The slice of an account row needed to accept inbound mail: which account it
+/// is, the API hash its state counters are keyed by, and the address itself.
+#[derive(Debug, Deserialize)]
+pub struct AccountKey {
+    pub id: String,
+    pub hash: String,
+    pub email: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct EmailQueryRow {
     pub id: Id,
@@ -788,6 +797,77 @@ impl D1Store {
             .run()
             .await?;
         Ok(())
+    }
+
+    /// The account that owns `address`, matched case-insensitively against the
+    /// UNIQUE `accounts.email` column.
+    pub async fn account_for_address(&self, address: &str) -> Result<Option<AccountKey>> {
+        let statement = self.db.prepare(
+            "SELECT id, hash, email FROM accounts WHERE email = ?1 COLLATE NOCASE LIMIT 1",
+        );
+        let statement = statement.bind(&[JsValue::from(address.to_owned())])?;
+        Ok(statement.first::<AccountKey>(None).await?)
+    }
+
+    /// The account unmatched inbound mail is delivered to. `is_primary` already
+    /// marks the account a client defaults to, so it doubles as the catch-all.
+    pub async fn catch_all_account(&self) -> Result<Option<AccountKey>> {
+        let statement = self.db.prepare(
+            "SELECT id, hash, email FROM accounts
+             WHERE is_primary = TRUE ORDER BY id LIMIT 1",
+        );
+        Ok(statement.first::<AccountKey>(None).await?)
+    }
+
+    /// The Mailbox inbound mail is delivered to: the one with the requested
+    /// roll when the account has it, otherwise its first mailbox by sortOrder.
+    /// The fallback keeps delivery working for accounts whose mailboxes were
+    /// seeded without a roll.
+    pub async fn mailbox_id_for_roll(&self, account_id: &Id, roll: &str) -> Result<Option<Id>> {
+        let statement = self.db.prepare(
+            "SELECT id FROM mailboxes WHERE accountId = ?1
+             ORDER BY CASE WHEN roll = ?2 THEN 0 ELSE 1 END, sortOrder ASC, id ASC
+             LIMIT 1",
+        );
+        let statement = statement.bind(&[
+            JsValue::from(account_id.0.clone()),
+            JsValue::from(roll.to_owned()),
+        ])?;
+        let id: Option<String> = statement.first::<String>(Some("id")).await?;
+        Ok(id.and_then(|id| Id::try_from(id).ok()))
+    }
+
+    /// The Thread an inbound message belongs to, found by matching the
+    /// message's Message-ID / In-Reply-To / References values against the
+    /// messageIds of mail already stored for the account. None means the
+    /// message starts a new thread.
+    pub async fn thread_id_for_message_ids(
+        &self,
+        account_id: &Id,
+        message_ids: &[String],
+    ) -> Result<Option<Id>> {
+        if message_ids.is_empty() {
+            return Ok(None);
+        }
+        let placeholders = std::iter::repeat_n("?", message_ids.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT emails.threadId AS thread_id FROM emails
+             JOIN email_mailbox ON email_mailbox.email_id = emails.id
+             JOIN mailboxes ON mailboxes.id = email_mailbox.mailbox_id
+             WHERE mailboxes.accountId = ?1
+               AND EXISTS (
+                   SELECT 1 FROM json_each(COALESCE(emails.messageId, '[]'))
+                   WHERE value IN ({placeholders})
+               )
+             LIMIT 1"
+        );
+        let mut bindings = vec![JsValue::from(account_id.0.clone())];
+        bindings.extend(message_ids.iter().cloned().map(JsValue::from));
+        let statement = self.db.prepare(sql).bind(&bindings)?;
+        let thread_id: Option<String> = statement.first(Some("thread_id")).await?;
+        Ok(thread_id.and_then(|id| Id::try_from(id).ok()))
     }
 
     pub async fn get_accounts(&self, api: &API) -> Result<Vec<objects::Account>> {

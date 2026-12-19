@@ -1,5 +1,5 @@
 mod changes;
-mod email;
+pub(crate) mod email;
 mod email_submission;
 mod identity;
 mod mailbox;
