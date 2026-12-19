@@ -974,6 +974,97 @@ email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponse
 assert email["mailboxIds"] == {"a2": True}
 PY
 
+# RFC 8620 3.4 and 5.3: an object-valued patch merges into the stored object,
+# so naming one mailbox leaves the others alone.  Clients that move a draft out
+# of Drafts send exactly this shape and must not lose their other mailboxes.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","update":{"email2":{"mailboxIds":{"a1":true}}}},"merge-add"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["updated"]["email2"] is None, result["updated"]
+assert result["notUpdated"] == {}, result["notUpdated"]
+PY
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/get",{"accountId":"a","ids":["email2"],"properties":["id","mailboxIds"]},"merge-get1"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["list"][0]
+assert email["mailboxIds"] == {"a1": True, "a2": True}, email["mailboxIds"]
+PY
+
+# A patch that would leave the Email with no Mailbox is rejected whole, because
+# an Email is only reachable through its mailboxes.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","update":{"email2":{"mailboxIds":{"a1":null,"a2":null}}}},"merge-empty"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["updated"] == {}, result["updated"]
+assert result["notUpdated"]["email2"] == {
+    "type": "invalidProperties",
+    "properties": ["mailboxIds"],
+}, result["notUpdated"]
+PY
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/get",{"accountId":"a","ids":["email2"],"properties":["id","mailboxIds"]},"merge-get2"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["list"][0]
+# The rejected patch changed nothing, so both memberships survived.
+assert email["mailboxIds"] == {"a1": True, "a2": True}, email["mailboxIds"]
+PY
+
+# null removes a single membership; a2, which the patch does not name, stays.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","update":{"email2":{"mailboxIds":{"a1":null}}}},"merge-remove"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["updated"]["email2"] is None, result["updated"]
+assert result["notUpdated"] == {}, result["notUpdated"]
+PY
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/get",{"accountId":"a","ids":["email2"],"properties":["id","mailboxIds"]},"merge-get3"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["list"][0]
+assert email["mailboxIds"] == {"a2": True}, email["mailboxIds"]
+PY
+
+# Unknown ids in one patch report the property once, not once per id.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","update":{"email2":{"mailboxIds":{"nope":null,"alsoNope":true}}}},"merge-dup"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["notUpdated"]["email2"]["properties"] == ["mailboxIds"], result["notUpdated"]
+PY
+
 # Emails only in the destroyed mailbox are destroyed with it.
 assert_status 200 POST "${BASE_URL}/api" \
     -H 'Authorization: Bearer a' \
@@ -987,10 +1078,11 @@ Path("/tmp/jmail-temp2").write_text(result["created"]["temp2"]["id"])
 PY
 
 TEMP2_ID="$(cat /tmp/jmail-temp2)"
+# mailboxIds patches merge, so moving email3 out of a2 has to say so explicitly.
 assert_status 200 POST "${BASE_URL}/api" \
     -H 'Authorization: Bearer a' \
     -H 'Content-Type: application/json' \
-    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/set\",{\"accountId\":\"a\",\"update\":{\"email3\":{\"mailboxIds\":{\"${TEMP2_ID}\":true}}}},\"odre-move2\"]],\"createdIds\":null}"
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/set\",{\"accountId\":\"a\",\"update\":{\"email3\":{\"mailboxIds\":{\"a2\":false,\"${TEMP2_ID}\":true}}}},\"odre-move2\"]],\"createdIds\":null}"
 python3 - <<'PY'
 import json
 from pathlib import Path
@@ -1397,3 +1489,117 @@ assert {entry["id"] for entry in result["added"]} == expected, result
 PY
 
 rm -f /tmp/jmail-inbound-routed.eml /tmp/jmail-inbound-reply.eml /tmp/jmail-inbound-catchall.eml
+
+# ---------------------------------------------------------------------------
+# Sending a draft.  EmailSubmission/set hands the message to the delivery
+# binding and only then moves the Email out of Drafts, which is what stops a
+# client from carrying on showing a sent message as a draft.  The seeded
+# mailboxes carry no roll, so this creates the two rolls it needs; it runs last
+# because Mailbox/query asserts the seeded mailbox set above.
+# ---------------------------------------------------------------------------
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Mailbox/set",{"accountId":"a","create":{"draftProbe":{"name":"Draft probe","role":"drafts"},"sentProbe":{"name":"Sent probe","role":"sent"}}},"send-mb"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+created = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["created"]
+assert created["draftProbe"]["role"] == "drafts", created
+assert created["sentProbe"]["role"] == "sent", created
+Path("/tmp/jmail-send-drafts").write_text(created["draftProbe"]["id"])
+Path("/tmp/jmail-send-sent").write_text(created["sentProbe"]["id"])
+PY
+
+DRAFTS_BOX="$(cat /tmp/jmail-send-drafts)"
+SENT_BOX="$(cat /tmp/jmail-send-sent)"
+export DRAFTS_BOX SENT_BOX
+
+# The states a client holds before the send: it polls Email/changes and
+# Mailbox/changes from these.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Mailbox/get\",{\"accountId\":\"a\",\"ids\":[\"${DRAFTS_BOX}\",\"${SENT_BOX}\"],\"properties\":[\"id\",\"totalEmails\"]},\"send-mb-state\"]],\"createdIds\":null}"
+MAILBOX_STATE="$(python3 -c 'import json,pathlib;print(json.loads(pathlib.Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["state"])')"
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/set\",{\"accountId\":\"a\",\"create\":{\"sendDraft\":{\"mailboxIds\":{\"${DRAFTS_BOX}\":true},\"subject\":\"Send probe\",\"to\":[{\"email\":\"friend@example.com\"}],\"textBody\":[{\"partId\":\"t9\",\"type\":\"text/plain\"}],\"bodyValues\":{\"t9\":{\"value\":\"Sending now\",\"isEncodingProblem\":false,\"isTruncated\":false}}}}},\"send-create\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["notCreated"] == {}, result["notCreated"]
+Path("/tmp/jmail-send-email").write_text(result["created"]["sendDraft"]["id"])
+Path("/tmp/jmail-send-email-state").write_text(result["oldState"])
+PY
+
+SEND_EMAIL_ID="$(cat /tmp/jmail-send-email)"
+SEND_EMAIL_STATE="$(cat /tmp/jmail-send-email-state)"
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\",\"urn:ietf:params:jmap:submission\"],\"methodCalls\":[[\"EmailSubmission/set\",{\"accountId\":\"a\",\"create\":{\"sendSub\":{\"identityId\":\"default-a\",\"emailId\":\"${SEND_EMAIL_ID}\"}}},\"send-sub\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["notCreated"] == {}, result["notCreated"]
+assert result["created"]["sendSub"]["undoStatus"] == "final", result["created"]
+assert result["created"]["sendSub"]["envelope"]["rcptTo"] == [{"email": "friend@example.com"}]
+PY
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/get\",{\"accountId\":\"a\",\"ids\":[\"${SEND_EMAIL_ID}\"],\"properties\":[\"id\",\"mailboxIds\"]},\"send-get\"],[\"Mailbox/get\",{\"accountId\":\"a\",\"ids\":[\"${DRAFTS_BOX}\",\"${SENT_BOX}\"],\"properties\":[\"id\",\"totalEmails\"]},\"send-counts\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+calls = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"]
+email = calls[0][1]["list"][0]
+drafts = os.environ["DRAFTS_BOX"]
+sent = os.environ["SENT_BOX"]
+# The Email left Drafts for Sent rather than staying behind as a draft.
+assert email["mailboxIds"] == {sent: True}, email["mailboxIds"]
+totals = {mailbox["id"]: mailbox["totalEmails"] for mailbox in calls[1][1]["list"]}
+assert totals[drafts] == 0, totals
+assert totals[sent] == 1, totals
+PY
+
+# A client polling from the states it held sees the new draft and the counters
+# that moved.  The Email reports as created: merge_change keeps the first kind,
+# so the move does not also list it as updated.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/changes\",{\"accountId\":\"a\",\"sinceState\":\"${SEND_EMAIL_STATE}\",\"maxChanges\":100},\"send-email-changes\"],[\"Mailbox/changes\",{\"accountId\":\"a\",\"sinceState\":\"${MAILBOX_STATE}\",\"maxChanges\":100},\"send-mb-changes\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+calls = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"]
+send_email = Path("/tmp/jmail-send-email").read_text()
+drafts = os.environ["DRAFTS_BOX"]
+sent = os.environ["SENT_BOX"]
+
+email_changes = calls[0][1]
+assert email_changes["oldState"] == Path("/tmp/jmail-send-email-state").read_text()
+assert send_email in email_changes["created"], email_changes
+assert send_email not in email_changes["updated"], email_changes
+assert email_changes["hasMoreChanges"] is False, email_changes
+
+mailbox_changes = calls[1][1]
+assert set(mailbox_changes["updated"]) >= {drafts, sent}, mailbox_changes
+assert mailbox_changes["updatedProperties"] == [
+    "totalEmails",
+    "totalThreads",
+    "unreadEmails",
+    "unreadThreads",
+], mailbox_changes
+PY

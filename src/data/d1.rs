@@ -27,6 +27,12 @@ pub struct EmailQueryRow {
     pub thread_id: Id,
 }
 
+/// A Mailbox id returned by a roll-scoped lookup.
+#[derive(Deserialize)]
+struct MailboxIdRow {
+    id: String,
+}
+
 /// An Email affected by removal from a Mailbox (Mailbox/set
 /// onDestroyRemoveEmails).
 #[derive(Debug, Clone)]
@@ -1234,6 +1240,184 @@ impl D1Store {
         );
         self.db.batch(statements).await?;
         Ok(true)
+    }
+
+    /// Move an Email out of each Mailbox with `from_roll` and into the
+    /// account's Mailbox with `to_roll`, keeping the `emails.mailboxIds`
+    /// column and the Mailbox counters in step with `email_mailbox`.
+    ///
+    /// Returns the Mailboxes that gained or lost the Email, or `None` when
+    /// nothing was written: the Email is not in the account, or the account
+    /// has no Mailbox with `to_roll`. Unlike `mailbox_id_for_roll` this never
+    /// falls back to an arbitrary Mailbox, so a submission the account cannot
+    /// file in Sent leaves the Email where it is instead of filing it
+    /// somewhere unrelated.
+    pub async fn move_email_between_rolls(
+        &self,
+        account_id: &Id,
+        email_id: &Id,
+        from_roll: &str,
+        to_roll: &str,
+    ) -> Result<Option<Vec<Id>>> {
+        let owned: Option<String> = self
+            .db
+            .prepare(
+                "SELECT emails.id FROM emails
+                 JOIN email_mailbox ON email_mailbox.email_id = emails.id
+                 JOIN mailboxes ON mailboxes.id = email_mailbox.mailbox_id
+                 WHERE mailboxes.accountId = ?1 AND emails.id = ?2
+                 LIMIT 1",
+            )
+            .bind(&[
+                JsValue::from(account_id.0.clone()),
+                JsValue::from(email_id.0.clone()),
+            ])?
+            .first::<String>(Some("id"))
+            .await?;
+        if owned.is_none() {
+            return Ok(None);
+        }
+
+        let destination: Option<String> = self
+            .db
+            .prepare(
+                "SELECT id FROM mailboxes
+                 WHERE accountId = ?1 AND roll = ?2
+                 ORDER BY sortOrder ASC, id ASC
+                 LIMIT 1",
+            )
+            .bind(&[
+                JsValue::from(account_id.0.clone()),
+                JsValue::from(to_roll.to_owned()),
+            ])?
+            .first::<String>(Some("id"))
+            .await?;
+        let Some(destination) = destination.and_then(|id| Id::try_from(id).ok()) else {
+            return Ok(None);
+        };
+
+        let sources: Vec<Id> = self
+            .db
+            .prepare(
+                "SELECT mb.id AS id FROM email_mailbox em
+                 JOIN mailboxes mb ON mb.id = em.mailbox_id
+                 WHERE em.email_id = ?1 AND mb.roll = ?2",
+            )
+            .bind(&[
+                JsValue::from(email_id.0.clone()),
+                JsValue::from(from_roll.to_owned()),
+            ])?
+            .all()
+            .await?
+            .results::<MailboxIdRow>()?
+            .into_iter()
+            .filter_map(|row| Id::try_from(row.id).ok())
+            .collect();
+        let already: Option<String> = self
+            .db
+            .prepare(
+                "SELECT mailbox_id AS id FROM email_mailbox
+                 WHERE email_id = ?1 AND mailbox_id = ?2",
+            )
+            .bind(&[
+                JsValue::from(email_id.0.clone()),
+                JsValue::from(destination.0.clone()),
+            ])?
+            .first::<String>(Some("id"))
+            .await?;
+        if sources.is_empty() && already.is_some() {
+            return Ok(None);
+        }
+
+        #[derive(Deserialize)]
+        struct KeywordRow {
+            keywords: Option<String>,
+        }
+        let row: Option<KeywordRow> = self
+            .db
+            .prepare("SELECT keywords FROM emails WHERE id = ?1")
+            .bind(&[JsValue::from(email_id.0.clone())])?
+            .first::<KeywordRow>(None)
+            .await?;
+        let keywords: std::collections::HashMap<String, bool> = row
+            .and_then(|row| row.keywords)
+            .as_deref()
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default();
+        // The new membership takes the Email's own $seen/$flagged, the same way
+        // save_email_update derives per-Mailbox flags, so a sent message is not
+        // reported as unread in Sent.
+        let is_seen = keywords.get("$seen").copied().unwrap_or(false);
+        let is_flagged = keywords.get("$flagged").copied().unwrap_or(false);
+
+        let mut affected = sources;
+        affected.push(destination.clone());
+        self.db
+            .batch(vec![
+                self.db
+                    .prepare(
+                        "DELETE FROM email_mailbox
+                         WHERE email_id = ?1
+                           AND mailbox_id IN (
+                               SELECT id FROM mailboxes
+                               WHERE accountId = ?2 AND roll = ?3
+                           )",
+                    )
+                    .bind(&[
+                        JsValue::from(email_id.0.clone()),
+                        JsValue::from(account_id.0.clone()),
+                        JsValue::from(from_roll.to_owned()),
+                    ])?,
+                self.db
+                    .prepare(
+                        "INSERT OR IGNORE INTO email_mailbox
+                             (email_id, mailbox_id, isSeen, isFlagged)
+                         VALUES (?1, ?2, ?3, ?4)",
+                    )
+                    .bind(&[
+                        JsValue::from(email_id.0.clone()),
+                        JsValue::from(destination.0.clone()),
+                        JsValue::from(is_seen),
+                        JsValue::from(is_flagged),
+                    ])?,
+                self.db
+                    .prepare(
+                        "UPDATE emails
+                         SET mailboxIds = COALESCE((
+                                 SELECT json_group_object(em.mailbox_id, json('true'))
+                                 FROM email_mailbox em
+                                 WHERE em.email_id = emails.id
+                             ), '{}')
+                         WHERE id = ?1",
+                    )
+                    .bind(&[JsValue::from(email_id.0.clone())])?,
+                self.db
+                    .prepare(
+                        "UPDATE mailboxes
+                         SET totalEmails = (
+                                SELECT COUNT(*) FROM email_mailbox em
+                                WHERE em.mailbox_id = mailboxes.id
+                            ),
+                            unreadEmails = (
+                                SELECT COUNT(*) FROM email_mailbox em
+                                WHERE em.mailbox_id = mailboxes.id AND em.isSeen = FALSE
+                            ),
+                            totalThreads = (
+                                SELECT COUNT(DISTINCT e.threadId) FROM email_mailbox em
+                                JOIN emails e ON e.id = em.email_id
+                                WHERE em.mailbox_id = mailboxes.id
+                            ),
+                            unreadThreads = (
+                                SELECT COUNT(DISTINCT e.threadId) FROM email_mailbox em
+                                JOIN emails e ON e.id = em.email_id
+                                WHERE em.mailbox_id = mailboxes.id AND em.isSeen = FALSE
+                            )
+                         WHERE accountId = ?1",
+                    )
+                    .bind(&[JsValue::from(account_id.0.clone())])?,
+            ])
+            .await?;
+        Ok(Some(affected))
     }
 
     pub async fn delete_email(&self, account_id: &Id, email_id: &Id) -> Result<bool> {
