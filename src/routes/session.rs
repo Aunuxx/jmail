@@ -117,7 +117,9 @@ pub async fn handle(req: Request, data: Data) -> worker::Result<Response> {
         "apiUrl": format!("{origin}/api"),
         "downloadUrl": format!("{origin}/download/{{accountId}}/{{blobId}}/{{name}}?accept={{type}}"),
         "uploadUrl": format!("{origin}/upload/{{accountId}}/"),
-        "eventSourceUrl": null,
+        "eventSourceUrl": format!(
+            "{origin}/eventsource/?types={{types}}&closeafter={{closeafter}}&ping={{ping}}"
+        ),
         "state": state,
     });
 

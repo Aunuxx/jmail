@@ -690,7 +690,10 @@ pub async fn set(
             )
             .await?;
             current[index] = mailbox;
-            updated.insert(id.clone(), serde_json::json!(changed_properties));
+            // RFC 8620 3.4: an "updated" value is a Foo object holding only
+            // properties that changed outside the PatchObject, or null.  A
+            // patch never changes anything else, so this stays null.
+            updated.insert(id.clone(), serde_json::Value::Null);
         }
     }
 

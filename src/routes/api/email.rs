@@ -1,17 +1,17 @@
 use crate::auth::api::API;
 use crate::data::{Data, EmailQueryRow};
-use crate::mime::fields::civil_from_days;
 use crate::mime::decode::decode_encoded_words;
+use crate::mime::fields::civil_from_days;
 use crate::mime::{
-    ParsedMessage, PartContent, PartSpec, build_message, build_structure, decompose,
-    decoded_content, encode_address_list, encode_header_text, format_rfc5322_date, header_lookup,
+    ParsedMessage, PartContent, PartSpec, build_message, build_structure, decoded_content,
+    decompose, encode_address_list, encode_header_text, format_rfc5322_date, header_lookup,
     parse_addresses, parse_http_date, parse_message, parse_message_ids,
 };
 use crate::types::header_properties::{
     HeaderProperty, form_allowed, header_property_value, parse_header_property,
 };
-use crate::types::objects::{Email, EmailAddress, EmailBodyValue, EmailHeader};
 use crate::types::internal::{Id, UTCDate};
+use crate::types::objects::{Email, EmailAddress, EmailBodyValue, EmailHeader, Mailbox};
 use crate::types::{requests, responses};
 use responses::Responses;
 use serde_json::{Map, Value, json};
@@ -158,7 +158,7 @@ pub async fn get(
     // forbidden parsed form rejects the whole method call.
     let header_props: Vec<HeaderProperty> = properties
         .iter()
-        .filter_map(|property| property.strip_prefix("header:"))
+        .map(|property| property.as_str())
         .filter_map(parse_header_property)
         .collect();
     for header_prop in &header_props {
@@ -414,7 +414,8 @@ pub async fn set(
     }
 
     let current = data.get_all_mailboxes(&account_id).await?;
-    let mailbox_ids: HashSet<_> = current.into_iter().map(|mailbox| mailbox.id).collect();
+    let mailbox_ids: HashSet<_> = current.iter().map(|mailbox| mailbox.id.clone()).collect();
+    let default_mailbox_ids = default_create_mailbox_ids(&current);
     let mut created = serde_json::Map::new();
     let mut not_created = serde_json::Map::new();
     let mut updated = serde_json::Map::new();
@@ -431,7 +432,9 @@ pub async fn set(
                 );
                 continue;
             };
-            match create_email(data, api, &account_id, object, &mailbox_ids).await {
+            match create_email(data, api, &account_id, object, &mailbox_ids, &default_mailbox_ids)
+                .await
+            {
                 Ok(creation) => {
                     created.insert(creation_id.clone(), creation);
                 }
@@ -541,42 +544,50 @@ pub async fn set(
                             invalid_properties.push(property.to_owned());
                             continue;
                         };
-                        let Some(present) = value.as_bool() else {
-                            invalid_properties.push(property.to_owned());
-                            continue;
+                        // RFC 8620 §5.3: a null patch value removes the entry;
+                        // when it is absent already, the patch is a no-op.
+                        let remove = match value {
+                            serde_json::Value::Null | serde_json::Value::Bool(false) => true,
+                            serde_json::Value::Bool(true) => false,
+                            _ => {
+                                invalid_properties.push(property.to_owned());
+                                continue;
+                            }
                         };
                         if !mailbox_ids.contains(&mailbox_id) {
                             invalid_properties.push(property.to_owned());
                             continue;
                         }
-                        if present {
+                        let existed = email.mailbox_ids.remove(&mailbox_id).is_some();
+                        if !remove {
                             email.mailbox_ids.insert(mailbox_id, true);
-                        } else {
-                            email.mailbox_ids.remove(&mailbox_id);
                         }
-                        if email.mailbox_ids.is_empty() {
-                            invalid_properties.push(property.to_owned());
-                        } else {
+                        if existed || !remove {
                             changed_properties.push(property.to_owned());
                         }
                     }
                     property if property.starts_with("keywords/") => {
                         let keyword =
                             unescape_json_pointer(property.trim_start_matches("keywords/"));
-                        let Some(present) = value.as_bool() else {
-                            invalid_properties.push(property.to_owned());
-                            continue;
-                        };
                         if !valid_keyword(&keyword) {
                             invalid_properties.push(property.to_owned());
                             continue;
                         }
-                        if present {
+                        let remove = match value {
+                            serde_json::Value::Null | serde_json::Value::Bool(false) => true,
+                            serde_json::Value::Bool(true) => false,
+                            _ => {
+                                invalid_properties.push(property.to_owned());
+                                continue;
+                            }
+                        };
+                        let existed = email.keywords.remove(&keyword).is_some();
+                        if !remove {
                             email.keywords.insert(keyword, true);
-                        } else {
-                            email.keywords.remove(&keyword);
                         }
-                        changed_properties.push(property.to_owned());
+                        if existed || !remove {
+                            changed_properties.push(property.to_owned());
+                        }
                     }
                     _ => invalid_properties.push(property.clone()),
                 }
@@ -585,6 +596,16 @@ pub async fn set(
                 not_updated.insert(
                     id.clone(),
                     serde_json::json!({"type":"invalidProperties","properties":invalid_properties}),
+                );
+                continue;
+            }
+            // Checked once the whole patch is applied: a move removes one
+            // mailbox and adds another in the same patch, so the email is
+            // briefly mailbox-less partway through the loop.
+            if email.mailbox_ids.is_empty() {
+                not_updated.insert(
+                    id.clone(),
+                    serde_json::json!({"type":"invalidProperties","properties":["mailboxIds"]}),
                 );
                 continue;
             }
@@ -639,7 +660,10 @@ pub async fn set(
                     .await?;
                 }
             }
-            updated.insert(id.clone(), serde_json::json!(changed_properties));
+            // RFC 8620 3.4: an "updated" value is a Foo object holding only
+            // properties that changed outside the PatchObject, or null.  A
+            // patch never changes anything else, so this stays null.
+            updated.insert(id.clone(), serde_json::Value::Null);
         }
     }
 
@@ -767,7 +791,7 @@ fn now_utc_date() -> UTCDate {
 
 fn utc_date_from_millis(millis: i64) -> UTCDate {
     let days = millis.div_euclid(86_400_000);
-    let secs_of_day = millis.rem_euclid(86_400_000);
+    let secs_of_day = millis.rem_euclid(86_400_000) / 1000;
     let (year, month, day) = civil_from_days(days);
     UTCDate(format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
@@ -841,14 +865,43 @@ impl CreateError {
     }
 }
 
+/// Mailbox a newly created Email lands in when the client names none.
+/// Prefers the inbox role so a multi-mailbox account still defaults to the
+/// inbox; falls back to the first mailbox because a seeded account may leave
+/// `role` unset on its inbox.
+fn default_create_mailbox_ids(mailboxes: &[Mailbox]) -> HashMap<Id, bool> {
+    mailboxes
+        .iter()
+        .find(|mailbox| mailbox.roll.as_deref() == Some("inbox"))
+        .or_else(|| mailboxes.first())
+        .map(|mailbox| {
+            let mut map = HashMap::new();
+            map.insert(mailbox.id.clone(), true);
+            map
+        })
+        .unwrap_or_default()
+}
+
 fn parse_create_mailbox_ids(
     value: Option<&Value>,
     valid_mailbox_ids: &HashSet<Id>,
+    default_mailbox_ids: &HashMap<Id, bool>,
 ) -> Result<HashMap<Id, bool>, CreateError> {
     let invalid = || CreateError::InvalidProperties(vec!["mailboxIds".to_owned()]);
-    let Some(object) = value.and_then(Value::as_object) else {
-        return Err(invalid());
+    // An empty default means the account has no mailboxes to fall back to.
+    let defaulted = || {
+        if default_mailbox_ids.is_empty() {
+            Err(invalid())
+        } else {
+            Ok(default_mailbox_ids.clone())
+        }
     };
+    let Some(object) = value.and_then(Value::as_object) else {
+        return defaulted();
+    };
+    if object.is_empty() {
+        return defaulted();
+    }
     let mut mailbox_ids = HashMap::new();
     for (mailbox_id, present) in object {
         let Ok(id) = Id::try_from(mailbox_id.clone()) else {
@@ -1056,15 +1109,22 @@ fn part_spec_from_value(
         };
         for flag in ["isEncodingProblem", "isTruncated"] {
             if body_value.get(flag).and_then(Value::as_bool) == Some(true) {
-                return Err(CreateError::InvalidProperties(vec!["bodyValues".to_owned()]));
+                return Err(CreateError::InvalidProperties(vec![
+                    "bodyValues".to_owned(),
+                ]));
             }
         }
         let Some(text) = body_value.get("value").and_then(Value::as_str) else {
-            return Err(CreateError::InvalidProperties(vec!["bodyValues".to_owned()]));
+            return Err(CreateError::InvalidProperties(vec![
+                "bodyValues".to_owned(),
+            ]));
         };
         (PartContent::Text(text.to_owned()), Vec::new())
     };
-    let name = object.get("name").and_then(Value::as_str).map(str::to_owned);
+    let name = object
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     Ok(PartSpec {
         content_type,
         charset: charset.map(str::to_owned),
@@ -1160,11 +1220,12 @@ fn build_root_part(
     let mut attachment_parts = Vec::new();
     if let Some(attachments) = properties.get("attachments") {
         let Some(parts) = attachments.as_array() else {
-            return Err(CreateError::InvalidProperties(vec!["attachments".to_owned()]));
+            return Err(CreateError::InvalidProperties(vec![
+                "attachments".to_owned(),
+            ]));
         };
         for part_value in parts {
-            attachment_parts
-                .push(part_spec_from_value(part_value, body_values, blobs)?);
+            attachment_parts.push(part_spec_from_value(part_value, body_values, blobs)?);
         }
     }
     match (body_parts.len(), attachment_parts.len()) {
@@ -1188,8 +1249,13 @@ async fn create_email(
     account_id: &Id,
     properties: &Map<String, Value>,
     valid_mailbox_ids: &HashSet<Id>,
+    default_mailbox_ids: &HashMap<Id, bool>,
 ) -> Result<Value, CreateError> {
-    let mailbox_ids = parse_create_mailbox_ids(properties.get("mailboxIds"), valid_mailbox_ids)?;
+    let mailbox_ids = parse_create_mailbox_ids(
+        properties.get("mailboxIds"),
+        valid_mailbox_ids,
+        default_mailbox_ids,
+    )?;
     let keywords = parse_create_keywords(properties.get("keywords"))?;
 
     // Header fields from convenience properties and header:{name} properties.
@@ -1216,7 +1282,11 @@ async fn create_email(
                 invalid_properties.push(property.clone());
                 continue;
             };
-            if header_property.name.to_ascii_lowercase().starts_with("content-") {
+            if header_property
+                .name
+                .to_ascii_lowercase()
+                .starts_with("content-")
+            {
                 // Content-* fields belong on parts, not the Email object.
                 return Err(CreateError::InvalidProperties(vec![property.clone()]));
             }
@@ -1252,17 +1322,32 @@ async fn create_email(
         .new_id("E")
         .await
         .map_err(|error| CreateError::ServerFail(error.to_string()))?;
+    let accounts = data
+        .get_accounts(api)
+        .await
+        .map_err(|error| CreateError::ServerFail(error.to_string()))?;
+    let account_email = accounts
+        .iter()
+        .find(|account| account.id == account_id.0)
+        .map(|account| account.email.clone())
+        .unwrap_or_default();
+    // Outbound submission requires the From header to match the envelope
+    // sender, so a draft without one can never be sent.
+    if account_email.contains('@')
+        && !header_fields
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("From"))
+    {
+        header_fields.push(("From".to_owned(), account_email.clone()));
+    }
     if !header_fields
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("Message-ID"))
     {
-        let domain = data
-            .get_accounts(api)
-            .await
-            .map_err(|error| CreateError::ServerFail(error.to_string()))?
-            .into_iter()
-            .find(|account| account.id == account_id.0)
-            .and_then(|account| account.email.split('@').nth(1).map(str::to_owned))
+        let domain = account_email
+            .split('@')
+            .nth(1)
+            .map(str::to_owned)
             .unwrap_or_else(|| "jmail.local".to_owned());
         header_fields.push((
             "Message-ID".to_owned(),
@@ -1273,10 +1358,7 @@ async fn create_email(
         .iter()
         .any(|(name, _)| name.eq_ignore_ascii_case("Date"))
     {
-        header_fields.push((
-            "Date".to_owned(),
-            format_rfc5322_date(&now_utc_date().0),
-        ));
+        header_fields.push(("Date".to_owned(), format_rfc5322_date(&now_utc_date().0)));
     }
 
     // Every blob referenced by a body part must exist.
@@ -1331,8 +1413,7 @@ async fn create_email(
         data,
         account_id,
         email_id.clone(),
-        Id::try_from(blob_id.clone())
-            .map_err(|error| CreateError::ServerFail(error))?,
+        Id::try_from(blob_id.clone()).map_err(|error| CreateError::ServerFail(error))?,
         thread_id,
         received_at,
         keywords,
@@ -1389,7 +1470,8 @@ async fn fill_structure_blobs(
     body_values: &mut HashMap<String, EmailBodyValue>,
 ) -> Result<(), worker::Error> {
     if raw.mime_type.starts_with("multipart/") {
-        if let (Some(sub_parts), raw_sub_parts) = (part.sub_parts.as_mut(), raw.sub_parts.as_slice())
+        if let (Some(sub_parts), raw_sub_parts) =
+            (part.sub_parts.as_mut(), raw.sub_parts.as_slice())
         {
             for (sub_part, raw_sub_part) in sub_parts.iter_mut().zip(raw_sub_parts) {
                 Box::pin(fill_structure_blobs(
@@ -1406,8 +1488,13 @@ async fn fill_structure_blobs(
     }
     let (bytes, cte_problem) = decoded_content(raw);
     let blob_id = Data::new_blob_id(&account_id.0, &bytes);
-    data.upload_blob(&account_id.0, &blob_id, bytes.clone(), "application/octet-stream")
-        .await?;
+    data.upload_blob(
+        &account_id.0,
+        &blob_id,
+        bytes.clone(),
+        "application/octet-stream",
+    )
+    .await?;
     part.blob_id = Some(Id::try_from(blob_id).map_err(worker::Error::RustError)?);
     part.size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
     if raw.mime_type.starts_with("text/")
@@ -1442,7 +1529,14 @@ async fn email_from_parsed(
 ) -> Result<Email, worker::Error> {
     let mut structure = build_structure(parsed);
     let mut body_values: HashMap<String, EmailBodyValue> = HashMap::new();
-    fill_structure_blobs(data, account_id, &parsed.root, &mut structure, &mut body_values).await?;
+    fill_structure_blobs(
+        data,
+        account_id,
+        &parsed.root,
+        &mut structure,
+        &mut body_values,
+    )
+    .await?;
     let (text_body, html_body, attachments, has_attachment) = decompose(&structure);
     let parse_addresses_field = |name: &str| -> Option<Vec<EmailAddress>> {
         header_lookup(&parsed.headers, name).map(parse_addresses)
@@ -1574,16 +1668,7 @@ pub async fn copy(
         .iter()
         .map(|mailbox| mailbox.id.clone())
         .collect();
-    let default_mailbox_ids: HashMap<Id, bool> = dest_mailboxes
-        .iter()
-        .find(|mailbox| mailbox.roll.as_deref() == Some("inbox"))
-        .or_else(|| dest_mailboxes.first())
-        .map(|mailbox| {
-            let mut map = HashMap::new();
-            map.insert(mailbox.id.clone(), true);
-            map
-        })
-        .unwrap_or_default();
+    let default_mailbox_ids = default_create_mailbox_ids(&dest_mailboxes);
 
     let mut created = Map::new();
     let mut not_created = Map::new();
@@ -1595,10 +1680,12 @@ pub async fn copy(
                 not_created.insert(creation_id.clone(), json!({"type": "invalidProperties"}));
                 continue;
             };
-            if object
-                .keys()
-                .any(|key| !matches!(key.as_str(), "id" | "mailboxIds" | "keywords" | "receivedAt"))
-            {
+            if object.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "id" | "mailboxIds" | "keywords" | "receivedAt"
+                )
+            }) {
                 not_created.insert(creation_id.clone(), json!({"type": "invalidProperties"}));
                 continue;
             }
@@ -1648,30 +1735,21 @@ pub async fn copy(
                 );
                 continue;
             }
-            let mailbox_ids = match object.get("mailboxIds") {
-                Some(value) => {
-                    match parse_create_mailbox_ids(Some(value), &dest_mailbox_ids) {
-                        Ok(mailbox_ids) => mailbox_ids,
-                        Err(_) => {
-                            not_created.insert(
-                                creation_id.clone(),
-                                json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
-                            );
-                            continue;
-                        }
-                    }
-                }
-                None => {
-                    if default_mailbox_ids.is_empty() {
+            let mailbox_ids =
+                match parse_create_mailbox_ids(
+                    object.get("mailboxIds"),
+                    &dest_mailbox_ids,
+                    &default_mailbox_ids,
+                ) {
+                    Ok(mailbox_ids) => mailbox_ids,
+                    Err(_) => {
                         not_created.insert(
                             creation_id.clone(),
                             json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
                         );
                         continue;
                     }
-                    default_mailbox_ids.clone()
-                }
-            };
+                };
             let keywords = match object.get("keywords") {
                 Some(value) => match parse_create_keywords(Some(value)) {
                     Ok(keywords) => keywords,
@@ -1762,7 +1840,10 @@ pub async fn copy(
             "notCreated": if not_created.is_empty() { Value::Null } else { Value::Object(not_created) },
         })),
     )];
-    if args.get("onSuccessDestroyOriginal").and_then(Value::as_bool) == Some(true)
+    if args
+        .get("onSuccessDestroyOriginal")
+        .and_then(Value::as_bool)
+        == Some(true)
         && !destroy_candidates.is_empty()
     {
         let source_old_state = data.get_state(api, "email").await?;
@@ -1876,12 +1957,12 @@ pub async fn import(
     {
         return Ok(method_error("stateMismatch", None));
     }
-    let valid_mailbox_ids: HashSet<Id> = data
-        .get_all_mailboxes(&account_id)
-        .await?
-        .into_iter()
-        .map(|mailbox| mailbox.id)
+    let mailboxes = data.get_all_mailboxes(&account_id).await?;
+    let valid_mailbox_ids: HashSet<Id> = mailboxes
+        .iter()
+        .map(|mailbox| mailbox.id.clone())
         .collect();
+    let default_mailbox_ids = default_create_mailbox_ids(&mailboxes);
     let mut created = Map::new();
     let mut not_created = Map::new();
     if let Some(emails) = args.get("emails").and_then(Value::as_object) {
@@ -1910,17 +1991,21 @@ pub async fn import(
                 );
                 continue;
             };
-            let mailbox_ids = match parse_create_mailbox_ids(object.get("mailboxIds"), &valid_mailbox_ids)
-            {
-                Ok(mailbox_ids) => mailbox_ids,
-                Err(_) => {
-                    not_created.insert(
-                        creation_id.clone(),
-                        json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
-                    );
-                    continue;
-                }
-            };
+            let mailbox_ids =
+                match parse_create_mailbox_ids(
+                    object.get("mailboxIds"),
+                    &valid_mailbox_ids,
+                    &default_mailbox_ids,
+                ) {
+                    Ok(mailbox_ids) => mailbox_ids,
+                    Err(_) => {
+                        not_created.insert(
+                            creation_id.clone(),
+                            json!({"type": "invalidProperties", "properties": ["mailboxIds"]}),
+                        );
+                        continue;
+                    }
+                };
             let keywords = match parse_create_keywords(object.get("keywords")) {
                 Ok(keywords) => keywords,
                 Err(_) => {
@@ -2116,7 +2201,7 @@ pub async fn parse(
         });
     let header_props: Vec<HeaderProperty> = properties
         .iter()
-        .filter_map(|property| property.strip_prefix("header:"))
+        .map(|property| property.as_str())
         .filter_map(parse_header_property)
         .collect();
     for header_prop in &header_props {
@@ -2164,8 +2249,14 @@ pub async fn parse(
         };
         let mut structure = build_structure(&parsed);
         let mut body_values: HashMap<String, EmailBodyValue> = HashMap::new();
-        fill_structure_blobs(data, &account_id, &parsed.root, &mut structure, &mut body_values)
-            .await?;
+        fill_structure_blobs(
+            data,
+            &account_id,
+            &parsed.root,
+            &mut structure,
+            &mut body_values,
+        )
+        .await?;
         let (text_body, html_body, attachments, has_attachment) = decompose(&structure);
         let headers: Vec<EmailHeader> = parsed
             .headers
@@ -2252,9 +2343,7 @@ pub async fn parse(
             }
         }
         if let Some(object) = value.as_object_mut() {
-            object.retain(|property, _| {
-                properties.iter().any(|requested| requested == property)
-            });
+            object.retain(|property, _| properties.iter().any(|requested| requested == property));
             for header_prop in &header_props {
                 object.insert(
                     header_prop.raw.clone(),

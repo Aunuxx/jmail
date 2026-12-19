@@ -5,6 +5,15 @@ PORT="${JMAIL_TEST_PORT:-8787}"
 BASE_URL="http://127.0.0.1:${PORT}"
 LOG_FILE="${TMPDIR:-/tmp}/jmail-wrangler.log"
 
+# Set JMAIL_PERSIST_TO to run against a scratch .wrangler state directory
+# instead of the repository default. The suite assumes an empty database, so
+# this is how to get a clean run without wiping a working local mailbox.
+PERSIST_TO="${JMAIL_PERSIST_TO:-}"
+PERSIST_ARGS=()
+if [[ -n "${PERSIST_TO}" ]]; then
+    PERSIST_ARGS=(--persist-to "${PERSIST_TO}")
+fi
+
 cleanup() {
     if [[ -n "${WRANGLER_PID:-}" ]]; then
         kill "${WRANGLER_PID}" 2>/dev/null || true
@@ -13,9 +22,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-npx --yes wrangler@4 d1 migrations apply jmail-d1 --local
-npx --yes wrangler@4 d1 execute jmail-d1 --local --file tests/seed.sql
-npx --yes wrangler@4 dev --local --ip 127.0.0.1 --port "${PORT}" >"${LOG_FILE}" 2>&1 &
+# ${arr[@]+...} keeps the expansion safe under `set -u` on bash 3.2, where an
+# empty array still counts as unset.
+npx --yes wrangler@4 d1 migrations apply jmail-d1 --local ${PERSIST_ARGS[@]+"${PERSIST_ARGS[@]}"}
+npx --yes wrangler@4 d1 execute jmail-d1 --local --file tests/seed.sql ${PERSIST_ARGS[@]+"${PERSIST_ARGS[@]}"}
+JMAIL_PERSIST_TO="${PERSIST_TO}" bash tests/seed-r2.sh
+npx --yes wrangler@4 dev --local --ip 127.0.0.1 --port "${PORT}" ${PERSIST_ARGS[@]+"${PERSIST_ARGS[@]}"} >"${LOG_FILE}" 2>&1 &
 WRANGLER_PID=$!
 
 for attempt in $(seq 1 150); do
@@ -66,8 +78,33 @@ assert data["accounts"]["a"]["accountCapabilities"]["urn:ietf:params:jmap:mail"]
 ]
 assert data["accounts"]["a"]["accountCapabilities"]["urn:ietf:params:jmap:submission"]["maxDelayedSend"] == 0
 assert "urn:ietf:params:types:core" not in data["capabilities"]
-assert data["eventSourceUrl"] is None
+# RFC 8620 7.3: eventSourceUrl is a template the client fills in, not a URL to
+# connect to as-is.
+event_source = data["eventSourceUrl"]
+assert isinstance(event_source, str) and event_source, data
+assert event_source.startswith(data["apiUrl"].removesuffix("/api")), data
+for placeholder in ("{types}", "{closeafter}", "{ping}"):
+    assert placeholder in event_source, data
 assert data["apiUrl"].endswith("/api")
+PY
+
+# closeafter=state pushes a single StateChange frame and ends the stream, so the
+# request terminates instead of hanging open.
+assert_status 200 GET "${BASE_URL}/eventsource/?closeafter=state" \
+    -H 'Authorization: Bearer a'
+assert_status 401 GET "${BASE_URL}/eventsource/?closeafter=state"
+EVENT_SOURCE_BODY="$(curl --silent --max-time 30 "${BASE_URL}/eventsource/?types=Email&closeafter=state" \
+    -H 'Authorization: Bearer a')"
+python3 - "${EVENT_SOURCE_BODY}" <<'PY'
+import json
+import sys
+body = sys.argv[1]
+assert "event: state" in body, body
+frames = [line[len("data: "):] for line in body.splitlines() if line.startswith("data: ")]
+assert frames, body
+change = json.loads(frames[0])
+assert change["@type"] == "StateChange", change
+assert "Email" in change["changed"]["a"], change
 PY
 
 assert_status 200 POST "${BASE_URL}/api" \
@@ -212,13 +249,13 @@ Path("/tmp/jmail-blob-id").write_text(data["blobId"])
 PY
 
 JMAIL_BLOB_ID="$(cat /tmp/jmail-blob-id)"
-npx --yes wrangler@4 d1 execute jmail-d1 --local \
+npx --yes wrangler@4 d1 execute jmail-d1 --local ${PERSIST_ARGS[@]+"${PERSIST_ARGS[@]}"} \
     --command "UPDATE emails SET blobId = '${JMAIL_BLOB_ID}' WHERE id = 'email1'"
-npx --yes wrangler@4 d1 execute jmail-d1 --local \
+npx --yes wrangler@4 d1 execute jmail-d1 --local ${PERSIST_ARGS[@]+"${PERSIST_ARGS[@]}"} \
     --command "UPDATE email_body_parts SET blobId = '${JMAIL_BLOB_ID}' WHERE partId = 'part1'"
-npx --yes wrangler@4 d1 execute jmail-d1 --local \
+npx --yes wrangler@4 d1 execute jmail-d1 --local ${PERSIST_ARGS[@]+"${PERSIST_ARGS[@]}"} \
     --command "UPDATE state SET email = email + 1 WHERE id = 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb'"
-npx --yes wrangler@4 d1 execute jmail-d1 --local \
+npx --yes wrangler@4 d1 execute jmail-d1 --local ${PERSIST_ARGS[@]+"${PERSIST_ARGS[@]}"} \
     --command "INSERT INTO jmap_changes (apiHash, accountId, objectType, state, objectId, changeType, updatedProperties) SELECT id, 'a', 'email', email, 'email1', 'updated', '[\"blobId\"]' FROM state WHERE id = 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb'"
 assert_status 200 GET "${BASE_URL}/download/a/${JMAIL_BLOB_ID}/hello.txt?accept=text%2Fplain" \
     -H 'Authorization: Bearer a'
@@ -254,10 +291,11 @@ assert call[1]["ids"] == ["email1"]
 assert call[1]["total"] == 1
 PY
 
+# Split across two requests: the session advertises maxCallsInRequest of 16.
 assert_status 200 POST "${BASE_URL}/api" \
     -H 'Authorization: Bearer a' \
     -H 'Content-Type: application/json' \
-    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/query",{"accountId":"a","filter":{"hasKeyword":"$seen"},"calculateTotal":true},"keyword"],["Email/query",{"accountId":"a","filter":{"notKeyword":"$seen"}},"not-keyword"],["Email/query",{"accountId":"a","filter":{"operator":"OR","conditions":[{"inMailbox":"a1"},{"inMailbox":"b1"}]}},"account-scope"],["Email/query",{"accountId":"a","filter":{"inMailboxOtherThan":["a1"]}},"other-than"],["Email/query",{"accountId":"a","filter":{"body":"needle"}},"body"],["Email/query",{"accountId":"a","filter":{"maxSize":20}},"max-size"],["Email/query",{"accountId":"a","sort":[{"property":"receivedAt","isAscending":true},{"property":"size","isAscending":false}]},"sort"],["Email/query",{"accountId":"a","collapseThreads":true,"limit":1,"calculateTotal":true},"collapse"],["Email/query",{"accountId":"a","position":-1,"calculateTotal":true},"negative-position"],["Email/query",{"accountId":"a","anchor":"email3","anchorOffset":-1,"limit":2},"anchor"],["Email/query",{"accountId":"a","anchor":"missing"},"missing-anchor"],["Email/query",{"accountId":"a","filter":{"header":["x-test"]}},"header-filter"],["Email/query",{"accountId":"a","filter":{"header":["x-test","other-value"]}},"header-filter-value"],["Email/query",{"accountId":"a","sort":[{"property":"from","isAscending":true}]},"from-sort"],["Email/query",{"accountId":"a","sort":[{"property":"subject","isAscending":true}]},"subject-sort"],["Email/query",{"accountId":"a","sort":[{"property":"hasKeyword","keyword":"$flagged"}]},"keyword-sort"],["Email/query",{"accountId":"a","filter":{"unknownFilter":true}},"unknown-filter"]],"createdIds":null}'
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/query",{"accountId":"a","filter":{"hasKeyword":"$seen"},"calculateTotal":true},"keyword"],["Email/query",{"accountId":"a","filter":{"notKeyword":"$seen"}},"not-keyword"],["Email/query",{"accountId":"a","filter":{"operator":"OR","conditions":[{"inMailbox":"a1"},{"inMailbox":"b1"}]}},"account-scope"],["Email/query",{"accountId":"a","filter":{"inMailboxOtherThan":["a1"]}},"other-than"],["Email/query",{"accountId":"a","filter":{"body":"needle"}},"body"],["Email/query",{"accountId":"a","filter":{"maxSize":260}},"max-size"],["Email/query",{"accountId":"a","sort":[{"property":"receivedAt","isAscending":true},{"property":"size","isAscending":false}]},"sort"],["Email/query",{"accountId":"a","collapseThreads":true,"limit":1,"calculateTotal":true},"collapse"],["Email/query",{"accountId":"a","position":-1,"calculateTotal":true},"negative-position"]],"createdIds":null}'
 python3 - <<'PY'
 import json
 from pathlib import Path
@@ -276,6 +314,18 @@ assert by_id["collapse"]["ids"] == ["email2"]
 assert by_id["collapse"]["total"] == 2
 assert by_id["negative-position"]["position"] == 2
 assert by_id["negative-position"]["ids"] == ["email3"]
+PY
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/query",{"accountId":"a","anchor":"email3","anchorOffset":-1,"limit":2},"anchor"],["Email/query",{"accountId":"a","anchor":"missing"},"missing-anchor"],["Email/query",{"accountId":"a","filter":{"header":["x-test"]}},"header-filter"],["Email/query",{"accountId":"a","filter":{"header":["x-test","other-value"]}},"header-filter-value"],["Email/query",{"accountId":"a","sort":[{"property":"from","isAscending":true}]},"from-sort"],["Email/query",{"accountId":"a","sort":[{"property":"subject","isAscending":true}]},"subject-sort"],["Email/query",{"accountId":"a","sort":[{"property":"hasKeyword","keyword":"$flagged"}]},"keyword-sort"],["Email/query",{"accountId":"a","filter":{"unknownFilter":true}},"unknown-filter"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+calls = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"]
+by_id = {call[2]: call[1] for call in calls}
 assert by_id["anchor"]["position"] == 1
 assert by_id["anchor"]["ids"] == ["email1", "email3"]
 assert by_id["missing-anchor"]["type"] == "anchorNotFound"
@@ -442,7 +492,9 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
-assert result["updated"]["email1"] == ["keywords"]
+# RFC 8620 3.4: "updated" maps id -> Foo object or null.  Nothing changed
+# outside the patch, so the value must be null (not a list of properties).
+assert result["updated"]["email1"] is None
 PY
 
 assert_status 200 POST "${BASE_URL}/api" \
@@ -459,6 +511,32 @@ assert email["keywords"]["$seen"] is True
 assert email["keywords"]["$flagged"] is True
 assert email["mailboxIds"] == {"a1": True}
 assert mailbox["unreadEmails"] == 0
+PY
+
+# Single-property keyword removal. Runs after the get above, which still needs
+# $seen present.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","update":{"email1":{"keywords/$seen":null}}},"eset-kwnull"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert "email1" in result["updated"], result
+assert result["updated"]["email1"] is None, result
+assert not result["notUpdated"], result
+PY
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/get",{"accountId":"a","ids":["email1"]},"eset-kwnull-get"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["list"][0]
+assert email["keywords"] == {"$flagged": True}, email["keywords"]
 PY
 
 assert_status 200 POST "${BASE_URL}/api" \
@@ -511,7 +589,7 @@ PY
 assert_status 200 POST "${BASE_URL}/api" \
     -H 'Authorization: Bearer a' \
     -H 'Content-Type: application/json' \
-    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","create":{"created1":{"mailboxIds":{"a1":true},"keywords":{"$flagged":true},"subject":"Created mail","from":[{"name":"Test","email":"test@example.com"}],"to":[{"email":"friend@example.com"}],"header:X-Created":"created-yes","textBody":[{"partId":"t1","type":"text/plain","charset":"utf-8"}],"bodyValues":{"t1":{"value":"Hello created world","isEncodingProblem":false,"isTruncated":false}}}}},"create1"]],"createdIds":null}'
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","create":{"created1":{"mailboxIds":{"a1":true},"keywords":{"$flagged":true},"subject":"Created mail","from":[{"name":"Test","email":"test@example.com"}],"to":[{"email":"friend@example.com"}],"header:X-Created":"created-yes","textBody":[{"partId":"t1","type":"text/plain"}],"bodyValues":{"t1":{"value":"Hello created world","isEncodingProblem":false,"isTruncated":false}}}}},"create1"]],"createdIds":null}'
 python3 - <<'PY'
 import json
 from pathlib import Path
@@ -520,7 +598,8 @@ result = data["methodResponses"][0][1]
 created = result["created"]["created1"]
 assert created["id"] and created["blobId"] and created["threadId"]
 assert created["size"] > 0
-assert data["createdIds"]["create1"] == created["id"]
+# createdIds is keyed by the creation id, not the method call id.
+assert data["createdIds"]["created1"] == created["id"]
 Path("/tmp/jmail-created-email").write_text(created["id"])
 Path("/tmp/jmail-created-blob").write_text(created["blobId"])
 PY
@@ -546,8 +625,131 @@ assert email["messageId"] == [f"{created_id}@example.com"]
 assert email["sentAt"] is not None
 assert email["preview"] == "Hello created world"
 assert email["textBody"][0]["partId"] == "1"
-assert email["bodyValues"]["1"]["value"] == "Hello created world"
+# The builder terminates text bodies with CRLF, which parses back as one LF.
+assert email["bodyValues"]["1"]["value"] == "Hello created world\n"
 assert email["header:x-created"] == "created-yes"
+PY
+
+# A create that names no mailboxIds lands in a default mailbox. Clients building
+# a message to send routinely omit the property, and a hard rejection there
+# surfaces as an opaque invalidProperties error.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","create":{"noBox":{"subject":"No mailboxIds"},"emptyBox":{"mailboxIds":{},"subject":"Empty mailboxIds"},"nullBox":{"mailboxIds":null,"subject":"Null mailboxIds"}}},"default-box-create"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["notCreated"] == {}, result
+assert result["created"].keys() == {"noBox", "emptyBox", "nullBox"}, result
+ids = [email["id"] for email in result["created"].values()]
+Path("/tmp/jmail-default-box-ids").write_text(json.dumps(ids))
+PY
+
+DEFAULT_BOX_IDS="$(python3 -c 'import json; print(json.dumps(json.load(open("/tmp/jmail-default-box-ids"))))')"
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/get\",{\"accountId\":\"a\",\"ids\":${DEFAULT_BOX_IDS},\"properties\":[\"id\",\"mailboxIds\"]},\"default-box-get\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+# The seeded account leaves role unset, so the default is the first mailbox.
+for email in result["list"]:
+    assert email["mailboxIds"] == {"a1": True}, email
+assert len(result["list"]) == 3
+PY
+
+# Mailbox ids the server does not know are still a client error rather than a
+# silent default, so an empty map is the only shape that falls back.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","create":{"unknownBox":{"mailboxIds":{"nope":true},"subject":"Unknown mailbox"},"stringBox":{"mailboxIds":{"a1":"yes"},"subject":"Non-boolean mailbox"}}},"default-box-invalid"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["created"] == {}, result
+assert set(result["notCreated"]) == {"unknownBox", "stringBox"}, result
+for entry in result["notCreated"].values():
+    assert entry["type"] == "invalidProperties", entry
+    assert entry["properties"] == ["mailboxIds"], entry
+PY
+
+# A draft created without a from property gets the account address, because
+# delivery requires the message From header to match the envelope sender.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/set",{"accountId":"a","create":{"created2":{"mailboxIds":{"a1":true},"subject":"Default sender","to":[{"email":"friend@example.com"}],"textBody":[{"partId":"t2","type":"text/plain"}],"bodyValues":{"t2":{"value":"No from header","isEncodingProblem":false,"isTruncated":false}}}}},"create2"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+data = json.loads(Path("/tmp/jmail-response.json").read_text())
+Path("/tmp/jmail-default-sender-email").write_text(
+    data["methodResponses"][0][1]["created"]["created2"]["id"]
+)
+PY
+
+DEFAULT_SENDER_ID="$(cat /tmp/jmail-default-sender-email)"
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/get\",{\"accountId\":\"a\",\"ids\":[\"${DEFAULT_SENDER_ID}\"],\"properties\":[\"id\",\"from\",\"to\"]},\"default-sender-get\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["list"][0]
+assert email["from"] == [{"name": None, "email": "test@example.com"}]
+PY
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\",\"urn:ietf:params:jmap:submission\"],\"methodCalls\":[[\"EmailSubmission/set\",{\"accountId\":\"a\",\"create\":{\"sub1\":{\"identityId\":\"default-a\",\"emailId\":\"${DEFAULT_SENDER_ID}\"}}},\"sub1\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+submission = result["created"]["sub1"]
+assert submission["id"]
+assert submission["identityId"] == "default-a"
+assert submission["undoStatus"] == "final"
+assert submission["envelope"]["mailFrom"] == {"email": "test@example.com"}
+assert submission["envelope"]["rcptTo"] == [{"email": "friend@example.com"}]
+assert result["notCreated"] == {}
+PY
+
+# Mail whose From header names someone else cannot be delivered under the
+# identity address. email1 is already destroyed by the Email/set destroy test,
+# so this builds its own draft rather than reusing a seeded message.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail","urn:ietf:params:jmap:submission"],"methodCalls":[["Email/set",{"accountId":"a","create":{"spoofed":{"mailboxIds":{"a1":true},"subject":"Spoofed sender","from":[{"email":"bob@example.com"}],"to":[{"email":"friend@example.com"}],"textBody":[{"partId":"t3","type":"text/plain"}],"bodyValues":{"t3":{"value":"Not my address","isEncodingProblem":false,"isTruncated":false}}}}},"spoofed-create"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+data = json.loads(Path("/tmp/jmail-response.json").read_text())
+Path("/tmp/jmail-spoofed-email").write_text(
+    data["methodResponses"][0][1]["created"]["spoofed"]["id"]
+)
+PY
+
+SPOOFED_ID="$(cat /tmp/jmail-spoofed-email)"
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:submission\"],\"methodCalls\":[[\"EmailSubmission/set\",{\"accountId\":\"a\",\"create\":{\"sub2\":{\"identityId\":\"default-a\",\"emailId\":\"${SPOOFED_ID}\"}}},\"sub2\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["created"] == {}
+assert result["notCreated"]["sub2"]["type"] == "sendFailed"
 PY
 
 printf 'From: bob@example.com\r\nTo: test@example.com\r\nSubject: Imported\r\nDate: Wed, 17 Dec 2025 10:00:00 +0000\r\nReceived: from mail.example.com by jmail for <test@example.com>; Thu, 16 Oct 2025 08:00:00 +0000\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nImported body\r\n' >/tmp/jmail-import.eml
@@ -567,7 +769,7 @@ IMPORT_BLOB="$(cat /tmp/jmail-import-blob)"
 assert_status 200 POST "${BASE_URL}/api" \
     -H 'Authorization: Bearer a' \
     -H 'Content-Type: application/json' \
-    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/import\",{\"accountId\":\"a\",\"emails\":{\"import1\":{\"blobId\":\"${IMPORT_BLOB}\",\"mailboxIds\":{\"a2\":true},\"keywords\":{\"$flagged\":true}},\"import2\":{\"blobId\":\"${IMPORT_BLOB}\",\"mailboxIds\":{\"a2\":true}}}},\"import-call\"]],\"createdIds\":null}"
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/import\",{\"accountId\":\"a\",\"emails\":{\"import1\":{\"blobId\":\"${IMPORT_BLOB}\",\"mailboxIds\":{\"a2\":true},\"keywords\":{\"\$flagged\":true}},\"import2\":{\"blobId\":\"${IMPORT_BLOB}\",\"mailboxIds\":{\"a2\":true}}}},\"import-call\"]],\"createdIds\":null}"
 python3 - <<'PY'
 import json
 from pathlib import Path
@@ -731,7 +933,7 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
-assert result["updated"]["email2"]
+assert "email2" in result["updated"] and result["updated"]["email2"] is None, result["updated"]
 PY
 
 # Destroying a mailbox with emails is blocked without onDestroyRemoveEmails.
@@ -793,7 +995,7 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
-assert result["updated"]["email3"]
+assert "email3" in result["updated"] and result["updated"]["email3"] is None, result["updated"]
 PY
 
 assert_status 200 POST "${BASE_URL}/api" \
@@ -846,7 +1048,7 @@ import json
 from pathlib import Path
 data = json.loads(Path("/tmp/jmail-response.json").read_text())
 result = data["methodResponses"][0][1]
-assert result["updated"]["email2"]
+assert "email2" in result["updated"] and result["updated"]["email2"] is None, result["updated"]
 Path("/tmp/jmail-qc-email").write_text(result["created"]["qc1"]["id"])
 PY
 
@@ -859,7 +1061,8 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
-assert result["updated"][Path("/tmp/jmail-qc-email").read_text()]
+qc_id = Path("/tmp/jmail-qc-email").read_text()
+assert qc_id in result["updated"] and result["updated"][qc_id] is None, result["updated"]
 PY
 
 QC_STATE="$(cat /tmp/jmail-qc-state)"

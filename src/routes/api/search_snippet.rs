@@ -147,7 +147,10 @@ fn preview_snippet(text: &str, terms: &[String]) -> Option<String> {
     let start = boundary_before(text, first_start.saturating_sub(PREVIEW_CONTEXT_BYTES));
     let mut end = boundary_before(text, (first_end + PREVIEW_TRAILING_BYTES).min(text.len()));
     while end > first_start {
-        if let Some(marked) = mark_snippet(&text[start..end], terms)
+        // Internal newlines are useful context, but the window must not start
+        // or end on body whitespace.
+        if let Some(marked) =
+            mark_snippet(&text[start..end], terms).map(|marked| marked.trim().to_owned())
             && marked.len() <= MAX_PREVIEW_OCTETS
         {
             return Some(marked);
@@ -189,8 +192,7 @@ pub async fn get(data: &Data, _api: &API, args: serde_json::Value) -> worker::Re
     match args.get("filter") {
         None | Some(Value::Null) => {}
         Some(filter) => {
-            let Ok(parsed) = serde_json::from_value::<requests::FilterOpCo>(filter.clone())
-            else {
+            let Ok(parsed) = serde_json::from_value::<requests::FilterOpCo>(filter.clone()) else {
                 return Ok(error_response("unsupportedFilter"));
             };
             if requests::validate_email_filter(&parsed).is_err() {
@@ -219,8 +221,7 @@ pub async fn get(data: &Data, _api: &API, args: serde_json::Value) -> worker::Re
                 .subject
                 .as_deref()
                 .and_then(|subject| mark_snippet(subject, &terms));
-            let preview = body_text(&email)
-                .and_then(|text| preview_snippet(text, &terms));
+            let preview = body_text(&email).and_then(|text| preview_snippet(text, &terms));
             json!({
                 "emailId": email.id,
                 "subject": subject,

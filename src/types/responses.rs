@@ -53,6 +53,10 @@ pub type MethodResponse = (String, Responses, Id);
 #[serde(rename_all = "camelCase")]
 pub struct Response {
     pub method_responses: Vec<MethodResponse>,
+    // RFC 8620 §5.1: optional, and only returned when the request supplied
+    // it.  Emitting `"createdIds": null` makes strict clients reject the
+    // whole response.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub created_ids: Option<HashMap<Id, Id>>,
     pub session_state: State,
 }
@@ -87,5 +91,26 @@ mod tests {
         assert_eq!(value["accountId"], "a");
         assert_eq!(value["queryState"], "1");
         assert_eq!(value["ids"][0], "email1");
+    }
+
+    #[test]
+    fn created_ids_is_omitted_when_the_request_did_not_supply_it() {
+        let response = Response {
+            method_responses: vec![],
+            created_ids: None,
+            session_state: State("1".to_owned()),
+        };
+        let value = serde_json::to_value(&response).unwrap();
+        assert!(value.get("createdIds").is_none());
+
+        let response = Response {
+            created_ids: Some(HashMap::from([(
+                Id("c1".to_owned()),
+                Id("E1".to_owned()),
+            )])),
+            ..response
+        };
+        let value = serde_json::to_value(response).unwrap();
+        assert_eq!(value["createdIds"]["c1"], "E1");
     }
 }

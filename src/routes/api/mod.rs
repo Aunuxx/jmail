@@ -27,46 +27,108 @@ pub fn debug_unimplemented_methods() {
     });
 }
 
-fn resolve_back_references(
-    value: &mut serde_json::Value,
-    previous: &[(Id, String, serde_json::Value)],
-) {
+/// Resolves a reference `path` (RFC 8620 §3.6): a JSON Pointer whose `*`
+/// segments match every key of an object or every element of an array,
+/// collecting the matches into an array.
+fn resolve_reference_path<'a>(
+    value: &'a serde_json::Value,
+    path: &str,
+) -> Option<serde_json::Value> {
+    if path.is_empty() {
+        return Some(value.clone());
+    }
+    let tokens: Vec<String> = path
+        .strip_prefix('/')?
+        .split('/')
+        .map(|token| token.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    resolve_reference_tokens(value, &tokens)
+}
+
+fn resolve_reference_tokens<'a>(
+    value: &'a serde_json::Value,
+    tokens: &[String],
+) -> Option<serde_json::Value> {
+    let Some((token, rest)) = tokens.split_first() else {
+        return Some(value.clone());
+    };
     match value {
-        serde_json::Value::Object(map) => {
-            if map.contains_key("resultOf") && map.contains_key("name") && map.contains_key("path")
-            {
-                if let (Some(result_of), Some(path)) = (
-                    map.get("resultOf").and_then(|v| v.as_str()),
-                    map.get("path").and_then(|v| v.as_str()),
-                ) {
-                    let reference_name = map.get("name").and_then(|name| name.as_str());
-                    if let Some(reference_name) = reference_name
-                        && let Ok(result_id) = Id::try_from(result_of.to_owned())
-                    {
-                        if let Some((_, _, response)) =
-                            previous.iter().find(|(id, method_name, _)| {
-                                *id == result_id && method_name == reference_name
-                            })
-                        {
-                            if let Some(resolved) = response.pointer(path) {
-                                *value = resolved.clone();
-                                return;
-                            }
-                        }
+        serde_json::Value::Object(map) => resolve_reference_tokens(map.get(token.as_str())?, rest),
+        serde_json::Value::Array(items) => {
+            if token == "*" {
+                let mut resolved = Vec::new();
+                for item in items {
+                    // RFC 8620 §3.7: a match that is itself an array is spliced
+                    // into the output rather than nested, so `/list/*/emailIds`
+                    // yields one flat list of ids across every thread.
+                    match resolve_reference_tokens(item, rest) {
+                        Some(serde_json::Value::Array(nested)) => resolved.extend(nested),
+                        Some(value) => resolved.push(value),
+                        None => {}
                     }
                 }
-            }
-            for nested in map.values_mut() {
-                resolve_back_references(nested, previous);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                resolve_back_references(item, previous);
+                Some(serde_json::Value::Array(resolved))
+            } else {
+                resolve_reference_tokens(items.get(token.parse::<usize>().ok()?)?, rest)
             }
         }
-        _ => {}
+        _ => None,
     }
+}
+
+/// Applies the RFC 8620 §3.6 rule that an argument name prefixed with `#` is a
+/// back-reference: the referenced value replaces the argument under its plain
+/// name. Returns the description of the first error to reject the call with.
+fn normalize_reference_arguments(
+    args: &mut serde_json::Value,
+    previous: &[(Id, String, serde_json::Value)],
+) -> Result<(), String> {
+    let Some(map) = args.as_object_mut() else {
+        return Ok(());
+    };
+    let entries: Vec<(String, serde_json::Value)> =
+        std::mem::take(map).into_iter().collect();
+    let plain_names: std::collections::HashSet<String> = entries
+        .iter()
+        .filter(|(key, _)| !key.starts_with('#'))
+        .map(|(key, _)| key.clone())
+        .collect();
+
+    let mut normalized = serde_json::Map::new();
+    for (key, value) in entries {
+        let Some(reference) = key.strip_prefix('#') else {
+            normalized.insert(key, value);
+            continue;
+        };
+        let resolved = resolve_back_reference(&value, previous).ok_or_else(|| {
+            format!("Cannot resolve result reference for argument {reference}")
+        })?;
+        if plain_names.contains(reference) {
+            return Err(format!("Argument {reference} is given twice"));
+        }
+        normalized.insert(reference.to_owned(), resolved);
+    }
+    *map = normalized;
+    Ok(())
+}
+
+fn resolve_back_reference(
+    value: &serde_json::Value,
+    previous: &[(Id, String, serde_json::Value)],
+) -> Option<serde_json::Value> {
+    let map = value.as_object()?;
+    if !(map.contains_key("resultOf") && map.contains_key("name") && map.contains_key("path")) {
+        return None;
+    }
+    let result_of = map.get("resultOf")?.as_str()?;
+    let path = map.get("path")?.as_str()?;
+    let reference_name = map.get("name")?.as_str()?;
+    let (_, _, response) = previous.iter().find(|(id, method_name, _)| {
+        Id::try_from(result_of.to_owned()).is_ok_and(|result_id| {
+            *id == result_id && method_name == reference_name
+        })
+    })?;
+    resolve_reference_path(response, path)
 }
 
 pub async fn handle(mut req: Request, data: Data) -> worker::Result<Response> {
@@ -157,7 +219,17 @@ pub async fn handle(mut req: Request, data: Data) -> worker::Result<Response> {
     let mut created_ids = std::collections::HashMap::new();
     let mut previous_responses: Vec<(Id, String, serde_json::Value)> = Vec::new();
     for (method, mut args, id) in method_calls {
-        resolve_back_references(&mut args, &previous_responses);
+        if let Err(description) = normalize_reference_arguments(&mut args, &previous_responses) {
+            response.method_responses.push((
+                "error".to_owned(),
+                responses::Responses::ErrorResponse(responses::MethodError {
+                    type_: "invalidResultReference".to_owned(),
+                    description: Some(description),
+                }),
+                id.clone(),
+            ));
+            continue;
+        }
         let method_name = method.str.clone();
         console_log!("{:?}", method_name);
         let account_error = match method.object {
@@ -410,10 +482,19 @@ pub async fn handle(mut req: Request, data: Data) -> worker::Result<Response> {
 mod tests {
     use super::*;
 
+    fn thread_get_response() -> (Id, String, serde_json::Value) {
+        (
+            Id("s0".to_owned()),
+            "Thread/get".to_owned(),
+            serde_json::json!({"list": [{"id": "t1", "emailIds": ["e1", "e2"]}]}),
+        )
+    }
+
     #[test]
-    fn resolves_result_back_references() {
+    fn resolves_hash_prefixed_result_references() {
         let mut args = serde_json::json!({
-            "ids": {
+            "accountId": "a",
+            "#ids": {
                 "resultOf": "q1",
                 "name": "Email/query",
                 "path": "/ids"
@@ -424,27 +505,41 @@ mod tests {
             "Email/query".to_owned(),
             serde_json::json!({"ids": ["email1", "email2"]}),
         )];
-        resolve_back_references(&mut args, &previous);
+        normalize_reference_arguments(&mut args, &previous).unwrap();
         assert_eq!(args["ids"], serde_json::json!(["email1", "email2"]));
+        assert!(args.get("#ids").is_none());
     }
 
     #[test]
-    fn leaves_unknown_back_references_unresolved() {
+    fn flattens_wildcard_paths_across_threads() {
         let mut args = serde_json::json!({
-            "ids": {
+            "#ids": {
+                "resultOf": "s0",
+                "name": "Thread/get",
+                "path": "/list/*/emailIds"
+            }
+        });
+        let previous = vec![thread_get_response()];
+        normalize_reference_arguments(&mut args, &previous).unwrap();
+        assert_eq!(args["ids"], serde_json::json!(["e1", "e2"]));
+    }
+
+    #[test]
+    fn rejects_unresolvable_result_references() {
+        let mut args = serde_json::json!({
+            "#ids": {
                 "resultOf": "missing",
                 "name": "Email/query",
                 "path": "/ids"
             }
         });
-        resolve_back_references(&mut args, &[]);
-        assert_eq!(args["ids"]["resultOf"], "missing");
+        assert!(normalize_reference_arguments(&mut args, &[]).is_err());
     }
 
     #[test]
-    fn does_not_resolve_reference_for_different_method_name() {
+    fn rejects_references_to_a_different_method_name() {
         let mut args = serde_json::json!({
-            "ids": {
+            "#ids": {
                 "resultOf": "q1",
                 "name": "Mailbox/query",
                 "path": "/ids"
@@ -455,7 +550,20 @@ mod tests {
             "Email/query".to_owned(),
             serde_json::json!({"ids": ["email1"]}),
         )];
-        resolve_back_references(&mut args, &previous);
-        assert_eq!(args["ids"]["name"], "Mailbox/query");
+        assert!(normalize_reference_arguments(&mut args, &previous).is_err());
+    }
+
+    #[test]
+    fn rejects_a_plain_argument_already_supplied() {
+        let mut args = serde_json::json!({
+            "ids": ["e1"],
+            "#ids": {
+                "resultOf": "s0",
+                "name": "Thread/get",
+                "path": "/list/*/emailIds"
+            }
+        });
+        let previous = vec![thread_get_response()];
+        assert!(normalize_reference_arguments(&mut args, &previous).is_err());
     }
 }

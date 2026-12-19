@@ -47,6 +47,13 @@ impl Data {
         self.db.get_state(api, state_type).await
     }
 
+    pub async fn get_states(
+        &self,
+        api: &API,
+    ) -> Result<std::collections::BTreeMap<String, u64>> {
+        self.db.get_states(api).await
+    }
+
     pub async fn record_change(
         &self,
         api: &API,

@@ -34,15 +34,15 @@ INSERT OR REPLACE INTO emails (
     subject, sentAt, headers, bodyStructure, bodyValues, textBody, htmlBody, attachments,
     hasAttachment, preview
 ) VALUES (
-    'email1', 'blob1', 'thread1', '{"a1":true}', '{"$seen":false}', 12,
+    'email1', 'blob1', 'thread1', '{"a1":true}', '{"$seen":false}', 252,
     '2026-01-01T00:00:00Z', '["message1@example.com"]', NULL, NULL, NULL,
     '[{"name":"Bob","email":"bob@example.com"}]', '[{"name":null,"email":"test@example.com"}]',
     NULL, NULL, NULL,
     'Test message', '2026-01-01T00:00:00Z',
     '[{"name":"From","value":"Bob <bob@example.com>"},{"name":"To","value":"test@example.com"},{"name":"Subject","value":"Test message"},{"name":"Message-ID","value":"<message1@example.com>"},{"name":"Date","value":"Thu, 01 Jan 2026 00:00:00 +0000"},{"name":"X-Custom-Header","value":"custom-value"},{"name":"List-Unsubscribe","value":"<https://example.com/unsub>"}]',
-    '{"partId":"part1","blobId":"blob1","size":12,"headers":[{"name":"Content-Type","value":"text/plain; charset=utf-8"}],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}',
+    '{"partId":"part1","blobId":"blob1","size":6,"headers":[{"name":"Content-Type","value":"text/plain; charset=utf-8"}],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}',
     '{}',
-    '[{"partId":"part1","blobId":"blob1","size":12,"headers":[],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}]',
+    '[{"partId":"part1","blobId":"blob1","size":6,"headers":[],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}]',
     '[]', '[]', 0, 'Test preview'
 );
 
@@ -53,33 +53,33 @@ INSERT OR REPLACE INTO emails (
     hasAttachment, preview
 ) VALUES
     (
-        'email2', 'blob2', 'thread1', '{"a2":true}', '{"$seen":true,"$flagged":true}', 20,
+        'email2', 'blob2', 'thread1', '{"a2":true}', '{"$seen":true,"$flagged":true}', 297,
         '2026-01-03T00:00:00Z', '["message2@example.com"]', NULL, NULL, NULL,
         '[{"name":"Alice","email":"alice@example.com"}]', NULL, NULL, NULL, NULL,
         'Thread newer', '2026-01-03T00:00:00Z',
         '[{"name":"From","value":"Alice <alice@example.com>"},{"name":"To","value":"test@example.com"},{"name":"Subject","value":"Thread newer"},{"name":"Message-ID","value":"<message2@example.com>"},{"name":"Date","value":"Sat, 03 Jan 2026 00:00:00 +0000"},{"name":"X-Test","value":"header-value"}]',
-        '{"partId":"part1","blobId":"blob2","size":20,"headers":[{"name":"Content-Type","value":"text/plain; charset=utf-8"}],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}',
+        '{"partId":"part1","blobId":"blob2","size":47,"headers":[{"name":"Content-Type","value":"text/plain; charset=utf-8"}],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}',
         '{}', '[]', '[]', '[]', 0,
         'Newer thread message'
     ),
     (
-        'email3', 'blob3', 'thread2', '{"a2":true}', '{"$flagged":true}', 30,
+        'email3', 'blob3', 'thread2', '{"a2":true}', '{"$flagged":true}', 320,
         '2026-01-01T00:00:00Z', '["message3@example.com"]', NULL, NULL, NULL,
         '[{"name":"Carol","email":"carol@example.com"}]', NULL, NULL, NULL, NULL,
         'Second thread', '2026-01-01T00:00:00Z',
         '[{"name":"From","value":"Carol <carol@example.com>"},{"name":"To","value":"test@example.com"},{"name":"Subject","value":"Second thread"},{"name":"Message-ID","value":"<message3@example.com>"},{"name":"Date","value":"Thu, 01 Jan 2026 00:00:00 +0000"},{"name":"X-Test","value":"other-value"}]',
-        '{"partId":"part1","blobId":"blob3","size":30,"headers":[{"name":"Content-Type","value":"text/plain; charset=utf-8"}],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}',
+        '{"partId":"part1","blobId":"blob3","size":69,"headers":[{"name":"Content-Type","value":"text/plain; charset=utf-8"}],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}',
         '{"part1":{"value":"needle body","isEncodingProblem":false,"isTruncated":false}}',
-        '[{"partId":"part1","blobId":"blob3","size":30,"headers":[],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}]',
+        '[{"partId":"part1","blobId":"blob3","size":69,"headers":[],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}]',
         '[]', '[]', 1, 'Second preview'
     ),
     (
-        'email4', 'blob4', 'thread1', '{"b1":true}', '{"$seen":true}', 40,
+        'email4', 'blob4', 'thread1', '{"b1":true}', '{"$seen":true}', 303,
         '2026-01-04T00:00:00Z', '["message4@example.com"]', NULL, NULL, NULL,
         NULL, NULL, NULL, NULL, NULL, 'Other account message',
         '2026-01-04T00:00:00Z',
         '[{"name":"From","value":"dave@example.com"},{"name":"Subject","value":"Other account message"},{"name":"Message-ID","value":"<message4@example.com>"}]',
-        '{"partId":"part1","blobId":"blob4","size":40,"headers":[{"name":"Content-Type","value":"text/plain; charset=utf-8"}],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}',
+        '{"partId":"part1","blobId":"blob4","size":45,"headers":[{"name":"Content-Type","value":"text/plain; charset=utf-8"}],"name":null,"type":"text/plain","charset":"utf-8","disposition":null,"cid":null,"language":null,"location":null,"subParts":null}',
         '{}', '[]', '[]', '[]', 0, 'Other account preview'
     );
 

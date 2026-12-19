@@ -59,6 +59,17 @@ struct D1VacationResponse {
 }
 
 #[derive(Debug, Deserialize)]
+struct D1StateRow {
+    session: u64,
+    mailbox: u64,
+    email: u64,
+    thread: u64,
+    identity: u64,
+    email_submission: u64,
+    vacation_response: u64,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct ChangeRow {
     pub state: u64,
     pub object_id: Id,
@@ -475,11 +486,11 @@ impl D1Store {
         account_id: &Id,
         ids: Option<&[Id]>,
     ) -> Result<(Vec<Value>, Vec<Id>)> {
+        // Aliases match SubmissionRow's camelCase field names: the same type is
+        // deserialized from these rows and serialized into JMAP responses.
         let mut sql = String::from(
-            "SELECT s.id, s.identityId AS identity_id, s.emailId AS email_id,
-                    s.threadId AS thread_id, s.envelope, s.sendAt AS send_at,
-                    s.undoStatus AS undo_status, s.deliveryStatus AS delivery_status,
-                    s.dsnBlobIds AS dsn_blob_ids, s.mdnBlobIds AS mdn_blob_ids
+            "SELECT s.id, s.identityId, s.emailId, s.threadId, s.envelope, s.sendAt,
+                    s.undoStatus, s.deliveryStatus, s.dsnBlobIds, s.mdnBlobIds
              FROM email_submissions s
              WHERE s.accountId = ?1",
         );
@@ -604,7 +615,7 @@ impl D1Store {
             "SELECT id, name, email, replyTo AS reply_to, bcc,
                     textSignature AS text_signature, htmlSignature AS html_signature,
                     mayDelete AS may_delete
-             FROM identities WHERE accountId = ?1 ORDER BY id ASC",
+             FROM identities WHERE accountId = ?1",
         );
         let mut bindings = vec![JsValue::from(account_id.0.clone())];
         if let Some(ids) = ids {
@@ -620,6 +631,7 @@ impl D1Store {
             sql.push_str(&format!(" AND id IN ({placeholders})"));
             bindings.extend(ids.iter().map(|id| JsValue::from(id.0.clone())));
         }
+        sql.push_str(" ORDER BY id ASC");
         let rows = self
             .db
             .prepare(sql)
@@ -800,6 +812,30 @@ impl D1Store {
             Some(state) => Ok(internal::State(state.to_string())),
             None => Err("State not found".into()),
         }
+    }
+
+    /// Every state counter for one API key in a single query, keyed by the
+    /// same state type names [`state_column`] accepts. The EventSource polls
+    /// this once per tick rather than once per type.
+    pub async fn get_states(&self, api: &API) -> Result<BTreeMap<String, u64>> {
+        let statement = self.db.prepare(
+            "SELECT session, mailbox, email, thread, identity, email_submission, \
+             vacation_response FROM state WHERE id = ?1",
+        );
+        let statement = statement.bind(&[hex::encode(api.hash).into()])?;
+        let row = statement
+            .first::<D1StateRow>(None)
+            .await?
+            .ok_or_else(|| Error::RustError("State not found".to_owned()))?;
+        let mut states = BTreeMap::new();
+        states.insert("session".to_owned(), row.session);
+        states.insert("mailbox".to_owned(), row.mailbox);
+        states.insert("email".to_owned(), row.email);
+        states.insert("thread".to_owned(), row.thread);
+        states.insert("identity".to_owned(), row.identity);
+        states.insert("email_submission".to_owned(), row.email_submission);
+        states.insert("vacation_response".to_owned(), row.vacation_response);
+        Ok(states)
     }
 
     pub async fn record_change(
@@ -1599,7 +1635,7 @@ impl D1Store {
         query_hash: Option<&str>,
     ) -> Result<Option<(Vec<Id>, String)>> {
         let mut sql = String::from(
-            "SELECT ids, queryArgs FROM jmap_query_snapshots
+            "SELECT ids, queryArgs AS query_args FROM jmap_query_snapshots
              WHERE apiHash = ?1 AND accountId = ?2 AND objectType = ?3 AND state = ?4",
         );
         let mut bindings = vec![
@@ -1638,10 +1674,7 @@ impl D1Store {
         let sort = query.sort.as_ref().filter(|sort| !sort.is_empty());
         let needs_subject_cte = sort.is_some_and(|sort| {
             sort.iter().any(|comparator| {
-                matches!(
-                    comparator.property,
-                    requests::ComparatorProperty::Subject
-                )
+                matches!(comparator.property, requests::ComparatorProperty::Subject)
             })
         });
         let mut sql = String::new();
@@ -1694,10 +1727,9 @@ impl D1Store {
                         requests::ComparatorProperty::To => {
                             first_address_sort_clause("emails.\"to\"")
                         }
-                        property
-                            @ (requests::ComparatorProperty::HasKeyword
-                            | requests::ComparatorProperty::AllInThreadHaveKeyword
-                            | requests::ComparatorProperty::SomeInThreadHaveKeyword) => {
+                        property @ (requests::ComparatorProperty::HasKeyword
+                        | requests::ComparatorProperty::AllInThreadHaveKeyword
+                        | requests::ComparatorProperty::SomeInThreadHaveKeyword) => {
                             keyword_sort_clause(
                                 property,
                                 comparator.keyword.as_deref().unwrap_or(""),
