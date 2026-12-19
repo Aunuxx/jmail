@@ -1193,3 +1193,207 @@ assert snippets[imported]["subject"] == "<mark>Imported</mark>"
 assert snippets[imported]["preview"] == "<mark>Imported</mark> body"
 assert calls[1][1]["type"] == "unsupportedFilter"
 PY
+
+# ---------------------------------------------------------------------------
+# Inbound mail. Miniflare exposes the `email` event handler at
+# /cdn-cgi/local/email with `from`/`to` query parameters and the raw RFC 5322
+# message in the body; a Message-ID header is required or the trigger answers
+# 400. These messages exercise the recipient lookup, inbox delivery, and reply
+# threading.
+# ---------------------------------------------------------------------------
+
+deliver_inbound() {
+    local from="$1"
+    local to="$2"
+    local message_file="$3"
+    curl --silent --output /tmp/jmail-inbound.json --write-out '%{http_code}' \
+        --request POST \
+        "${BASE_URL}/cdn-cgi/local/email?from=${from}&to=${to}" \
+        --data-binary "@${message_file}"
+}
+
+assert_delivered() {
+    local status
+    status="$(deliver_inbound "$1" "$2" "$3")"
+    if [[ "${status}" != "200" ]]; then
+        echo "Expected HTTP 200 from the local email trigger, got ${status}" >&2
+        cat /tmp/jmail-inbound.json >&2
+        exit 1
+    fi
+}
+
+# Inbound mail goes to the account's "inbox"-rolled mailbox. The seeded
+# mailboxes carry no roll, and earlier sections created others, so create one
+# here and assert delivery against the id it reports.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Mailbox/set",{"accountId":"a","create":{"inboundBox":{"name":"Inbound probe","role":"inbox"}}},"inb-mb"]],"createdIds":null}'
+INB_MAILBOX="$(python3 -c 'import json,pathlib;print(json.loads(pathlib.Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["created"]["inboundBox"]["id"])')"
+export INB_MAILBOX
+
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/query\",{\"accountId\":\"a\",\"filter\":{\"inMailbox\":\"${INB_MAILBOX}\"}},\"inb-state\"]],\"createdIds\":null}"
+INB_STATE="$(python3 -c 'import json,pathlib;print(json.loads(pathlib.Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["queryState"])')"
+
+cat >/tmp/jmail-inbound-routed.eml <<'EOF'
+From: Sender One <sender@example.com>
+To: test@example.com
+Subject: Routed delivery probe
+Date: Fri, 20 Dec 2026 10:00:00 +0000
+Message-ID: <inbound-routed@example.com>
+
+Routed delivery probe body text
+EOF
+
+# A message for a known account address lands in that account's inbox.
+assert_delivered sender@example.com test@example.com /tmp/jmail-inbound-routed.eml
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/query\",{\"accountId\":\"a\",\"filter\":{\"inMailbox\":\"${INB_MAILBOX}\",\"text\":\"Routed delivery probe\"}},\"inb-q\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+call = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0]
+assert call[0] == "Email/query", call
+assert len(call[1]["ids"]) == 1, call
+Path("/tmp/jmail-inbound-email").write_text(call[1]["ids"][0])
+PY
+
+INBOUND_ID="$(cat /tmp/jmail-inbound-email)"
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/get\",{\"accountId\":\"a\",\"ids\":[\"${INBOUND_ID}\"],\"properties\":[\"threadId\",\"mailboxIds\",\"subject\",\"from\",\"to\",\"messageId\",\"size\",\"sentAt\",\"receivedAt\",\"preview\"]},\"inb-get\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+import os
+import re
+from pathlib import Path
+email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["list"][0]
+assert email["subject"] == "Routed delivery probe", email
+assert email["from"] == [{"name": "Sender One", "email": "sender@example.com"}], email
+assert email["to"] == [{"name": None, "email": "test@example.com"}], email
+assert email["messageId"] == ["inbound-routed@example.com"], email
+assert email["mailboxIds"] == {os.environ["INB_MAILBOX"]: True}, email
+assert email["preview"] == "Routed delivery probe body text", email
+assert email["sentAt"] == "2026-12-20T10:00:00Z", email
+assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", email["receivedAt"]), email
+raw = Path("/tmp/jmail-inbound-routed.eml").read_bytes()
+assert email["size"] == len(raw), (email["size"], len(raw))
+Path("/tmp/jmail-inbound-thread").write_text(email["threadId"])
+PY
+
+cat >/tmp/jmail-inbound-reply.eml <<'EOF'
+From: Sender One <sender@example.com>
+To: test@example.com
+Subject: Re: Thread newer
+Date: Fri, 20 Dec 2026 10:05:00 +0000
+Message-ID: <inbound-reply@example.com>
+In-Reply-To: <message2@example.com>
+References: <message2@example.com>
+
+Reply body for the seeded thread
+EOF
+
+# A reply whose In-Reply-To names a stored message joins that message's thread
+# instead of starting a new one. It references email2 rather than email1
+# because the Email/set destroy test above already removed email1.
+assert_delivered sender@example.com test@example.com /tmp/jmail-inbound-reply.eml
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data '{"using":["urn:ietf:params:jmap:mail"],"methodCalls":[["Email/query",{"accountId":"a","filter":{"text":"Reply body for the seeded thread"}},"inb-reply-q"]],"createdIds":null}'
+python3 - <<'PY'
+import json
+from pathlib import Path
+call = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0]
+assert call[0] == "Email/query", call
+assert len(call[1]["ids"]) == 1, call
+Path("/tmp/jmail-inbound-reply-email").write_text(call[1]["ids"][0])
+PY
+
+INBOUND_REPLY_ID="$(cat /tmp/jmail-inbound-reply-email)"
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/get\",{\"accountId\":\"a\",\"ids\":[\"${INBOUND_REPLY_ID}\"],\"properties\":[\"threadId\",\"inReplyTo\",\"references\",\"mailboxIds\"]},\"inb-reply-get\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["list"][0]
+assert email["inReplyTo"] == ["message2@example.com"], email
+assert email["references"] == ["message2@example.com"], email
+assert email["mailboxIds"] == {os.environ["INB_MAILBOX"]: True}, email
+# thread1 holds the seeded email2, whose Message-ID is message2@example.com.
+assert email["threadId"] == "thread1", email
+PY
+
+cat >/tmp/jmail-inbound-catchall.eml <<'EOF'
+From: Stranger <stranger@example.net>
+To: nobody@not-an-account.test
+Subject: Catch-all delivery probe
+Date: Fri, 20 Dec 2026 10:10:00 +0000
+Message-ID: <inbound-catchall@example.com>
+
+Catch-all delivery probe body text
+EOF
+
+# An address no account owns is still accepted, into the primary account's
+# inbox, rather than rejected at the SMTP boundary.
+assert_delivered stranger@example.net nobody@not-an-account.test /tmp/jmail-inbound-catchall.eml
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/query\",{\"accountId\":\"a\",\"filter\":{\"inMailbox\":\"${INB_MAILBOX}\",\"text\":\"Catch-all delivery probe\"}},\"inb-catchall-q\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+call = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0]
+assert call[0] == "Email/query", call
+assert len(call[1]["ids"]) == 1, call
+Path("/tmp/jmail-inbound-catchall-email").write_text(call[1]["ids"][0])
+PY
+
+INBOUND_CATCHALL_ID="$(cat /tmp/jmail-inbound-catchall-email)"
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/get\",{\"accountId\":\"a\",\"ids\":[\"${INBOUND_CATCHALL_ID}\"],\"properties\":[\"to\",\"messageId\",\"mailboxIds\",\"threadId\"]},\"inb-catchall-get\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+import os
+from pathlib import Path
+email = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]["list"][0]
+assert email["to"] == [{"name": None, "email": "nobody@not-an-account.test"}], email
+assert email["messageId"] == ["inbound-catchall@example.com"], email
+assert email["mailboxIds"] == {os.environ["INB_MAILBOX"]: True}, email
+# No stored message shares its Message-ID, so it gets a fresh thread.
+assert email["threadId"] not in ("thread1", "thread2"), email
+assert email["threadId"] != Path("/tmp/jmail-inbound-thread").read_text(), email
+PY
+
+# Every inbound delivery shows up in Inbox state tracking, which is what drives
+# clients that poll Email/queryChanges.
+assert_status 200 POST "${BASE_URL}/api" \
+    -H 'Authorization: Bearer a' \
+    -H 'Content-Type: application/json' \
+    --data "{\"using\":[\"urn:ietf:params:jmap:mail\"],\"methodCalls\":[[\"Email/queryChanges\",{\"accountId\":\"a\",\"filter\":{\"inMailbox\":\"${INB_MAILBOX}\"},\"sinceQueryState\":\"${INB_STATE}\"},\"inb-changes\"]],\"createdIds\":null}"
+python3 - <<'PY'
+import json
+from pathlib import Path
+result = json.loads(Path("/tmp/jmail-response.json").read_text())["methodResponses"][0][1]
+assert result["removed"] == [], result
+expected = {
+    Path("/tmp/jmail-inbound-email").read_text(),
+    Path("/tmp/jmail-inbound-reply-email").read_text(),
+    Path("/tmp/jmail-inbound-catchall-email").read_text(),
+}
+assert {entry["id"] for entry in result["added"]} == expected, result
+PY
+
+rm -f /tmp/jmail-inbound-routed.eml /tmp/jmail-inbound-reply.eml /tmp/jmail-inbound-catchall.eml

@@ -1,7 +1,7 @@
 mod d1;
 mod r2;
 
-pub use d1::{EmailQueryRow, RemovedEmail, SubmissionRow};
+pub use d1::{AccountKey, EmailQueryRow, RemovedEmail, SubmissionRow};
 
 // pub mod repositories;
 // pub mod traits;
@@ -41,6 +41,26 @@ impl Data {
 
     pub async fn get_accounts(&self, api: &API) -> Result<Vec<objects::Account>> {
         self.db.get_accounts(api).await
+    }
+
+    pub async fn account_for_address(&self, address: &str) -> Result<Option<AccountKey>> {
+        self.db.account_for_address(address).await
+    }
+
+    pub async fn catch_all_account(&self) -> Result<Option<AccountKey>> {
+        self.db.catch_all_account().await
+    }
+
+    pub async fn mailbox_id_for_roll(&self, account_id: &Id, roll: &str) -> Result<Option<Id>> {
+        self.db.mailbox_id_for_roll(account_id, roll).await
+    }
+
+    pub async fn thread_id_for_message_ids(
+        &self,
+        account_id: &Id,
+        message_ids: &[String],
+    ) -> Result<Option<Id>> {
+        self.db.thread_id_for_message_ids(account_id, message_ids).await
     }
 
     pub async fn get_state(&self, api: &API, state_type: &str) -> Result<internal::State> {

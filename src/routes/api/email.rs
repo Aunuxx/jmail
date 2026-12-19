@@ -785,7 +785,7 @@ fn method_error(error_type: &str, description: Option<&str>) -> Responses {
     })
 }
 
-fn now_utc_date() -> UTCDate {
+pub(crate) fn now_utc_date() -> UTCDate {
     utc_date_from_millis(worker::js_sys::Date::now() as i64)
 }
 
@@ -1513,8 +1513,12 @@ async fn fill_structure_blobs(
     Ok(())
 }
 
+/// Builds a stored Email from an already-parsed message: uploads every leaf
+/// part as its own blob, derives the JMAP structure/body properties, and
+/// parses the address and message-id headers. Shared by Email/set creation and
+/// inbound mail delivery.
 #[allow(clippy::too_many_arguments)]
-async fn email_from_parsed(
+pub(crate) async fn email_from_parsed(
     data: &Data,
     account_id: &Id,
     email_id: Id,

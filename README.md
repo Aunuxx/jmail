@@ -8,7 +8,7 @@ jmail is a Rust implementation of a JMAP (RFC 8620) mail server running on Cloud
 - **Cloudflare D1** stores accounts, mailboxes, email metadata, state, and JMAP objects.
 - **Cloudflare R2** is intended to store email blobs and attachments.
 - **Hyperdrive** is the archive tier for older email metadata after D1 approaches its 10 GB free limit.
-- **Mail Routing** will receive inbound messages and deliver them into the mail storage pipeline.
+- **Email Routing** delivers inbound messages to the Worker's `email` handler, which stores them through the same pipeline as `Email/set` creation.
 - **Email sending** uses a Cloudflare Workers Send Email binding for outbound submission.
 
 The project is under active development and is not yet a complete mail server or a complete RFC 8621 implementation.
@@ -21,6 +21,7 @@ The project is under active development and is not yet a complete mail server or
 - `src/data/` - D1 and R2 data access.
 - `src/types/` - JMAP request, response, object, and filter types.
 - `src/mime/` - Hand-rolled MIME parser, builder, and header decoder.
+- `src/inbound.rs` - Inbound message handling for the `email` event.
 - `migrations/` - D1 database migrations.
 - `wrangler.toml` - Worker, D1, R2, and build configuration.
 
@@ -47,6 +48,24 @@ cargo test
 bash tests/e2e.sh
 ```
 
+## Inbound mail
+
+The Worker exposes an `email` handler (`src/inbound.rs`) alongside its HTTP routes. It
+accepts a message up to 25 MiB, resolves the recipient from `Delivered-To`, `X-Rcpt-To`,
+`To`, or `Cc`, and stores the raw message as an R2 blob plus an `Email` row in the
+matching account's `inbox` mailbox. A reply is attached to the existing Thread when its
+`In-Reply-To` or `References` names a stored Message-ID, and mail for an address no
+account owns is accepted into the primary (catch-all) account rather than rejected.
+Automatic VacationResponse handling is not wired to this path yet.
+
+To receive real mail, onboard the domain in the Cloudflare dashboard (Email Routing adds
+the required MX, SPF, and DKIM records) and create a routing rule whose action is *Send to
+a Worker* targeting `jmail`. No `wrangler.toml` binding is needed for inbound mail.
+
+Locally, Miniflare exposes the handler at `POST /cdn-cgi/local/email?from=…&to=…` with the
+raw RFC 5322 message in the body; a `Message-ID` header is required. `tests/e2e.sh` drives
+that endpoint to cover recipient lookup, inbox delivery, and reply threading.
+
 ## Deployment
 
 The GitHub Actions workflows build and test pull requests, apply D1 migrations, and deploy pushes to `main`.
@@ -62,4 +81,6 @@ Implemented RFC 8621 method handlers currently include Mailbox/get/set/query/cha
 
 `Email/query` currently supports account-scoped mailbox, received-date, size, keyword, attachment, address, subject, text, and body filters, including nested logical operators and thread-keyword conditions. It supports `receivedAt`, `size`, and `sentAt` sorting, deterministic tie-breaking, `collapseThreads`, anchors, negative positions, and optional totals. Header filters and collation/string sorts return `unsupportedFilter` or `unsupportedSort` rather than being silently ignored.
 
-Remaining gaps: event sources are not implemented (the session response reports `eventSourceUrl: null`), inbound Mail Routing is not wired up, and automatic VacationResponse handling depends on that inbound integration. Archive-tier migration logic and production authentication hardening are also work in progress. `Email/queryChanges` does not yet implement the `upToId` optimization.
+Inbound mail is handled by the `email` event: messages are parsed with the same MIME parser, stored in R2, and delivered into the account's `inbox` mailbox with reply threading. Rejections, forwarding, and auto-replies are not implemented.
+
+Remaining gaps: event sources are not implemented (the session response reports `eventSourceUrl: null`), and automatic VacationResponse handling depends on inbound integrations that do not exist yet. Archive-tier migration logic and production authentication hardening are also work in progress. `Email/queryChanges` does not yet implement the `upToId` optimization.
