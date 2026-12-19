@@ -36,13 +36,6 @@ pub async fn put_blob(
     Ok(())
 }
 
-pub async fn get_blob(
-    bucket: &Bucket,
-    account_id: &str,
-    blob_id: &str,
-) -> Result<Option<Object>> {
-    bucket
-        .get(blob_key(account_id, blob_id))
-        .execute()
-        .await
+pub async fn get_blob(bucket: &Bucket, account_id: &str, blob_id: &str) -> Result<Option<Object>> {
+    bucket.get(blob_key(account_id, blob_id)).execute().await
 }

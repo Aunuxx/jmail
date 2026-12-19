@@ -8,7 +8,9 @@ async fn authorized(data: &Data, req: &Request, account_id: &str) -> worker::Res
         return Ok(false);
     };
     let accounts = data.get_accounts(&api).await?;
-    Ok(accounts.iter().any(|account| account.id == account_id && account.can_read))
+    Ok(accounts
+        .iter()
+        .any(|account| account.id == account_id && account.can_read))
 }
 
 async fn authorized_write(data: &Data, req: &Request, account_id: &str) -> worker::Result<bool> {
@@ -16,7 +18,9 @@ async fn authorized_write(data: &Data, req: &Request, account_id: &str) -> worke
         return Ok(false);
     };
     let accounts = data.get_accounts(&api).await?;
-    Ok(accounts.iter().any(|account| account.id == account_id && account.can_write))
+    Ok(accounts
+        .iter()
+        .any(|account| account.id == account_id && account.can_write))
 }
 
 pub async fn upload(mut req: Request, data: Data) -> worker::Result<Response> {
@@ -79,17 +83,23 @@ pub async fn download(req: Request, data: Data) -> worker::Result<Response> {
     };
 
     let metadata = object.http_metadata();
-    let blob_type = metadata.content_type.as_deref().unwrap_or("application/octet-stream");
+    let blob_type = metadata
+        .content_type
+        .as_deref()
+        .unwrap_or("application/octet-stream");
     if let Ok(url) = req.url() {
-        if let Some(accept) = url.query_pairs().find(|(key, _)| key == "accept").map(|(_, value)| value) {
-            let accepted = accept.split(',')
-                .map(str::trim)
-                .any(|accepted| {
-                    accepted == "*/*"
-                        || accepted == blob_type
-                        || accepted.strip_suffix("/*")
-                            .is_some_and(|prefix| blob_type.starts_with(&format!("{prefix}/")))
-                });
+        if let Some(accept) = url
+            .query_pairs()
+            .find(|(key, _)| key == "accept")
+            .map(|(_, value)| value)
+        {
+            let accepted = accept.split(',').map(str::trim).any(|accepted| {
+                accepted == "*/*"
+                    || accepted == blob_type
+                    || accepted
+                        .strip_suffix("/*")
+                        .is_some_and(|prefix| blob_type.starts_with(&format!("{prefix}/")))
+            });
             if !accepted {
                 return Response::error("Not acceptable", 406);
             }
@@ -98,7 +108,10 @@ pub async fn download(req: Request, data: Data) -> worker::Result<Response> {
 
     let headers = Headers::new();
     headers.set("Content-Type", blob_type)?;
-    headers.set("Content-Disposition", &format!("inline; filename=\"{}\"", name.replace('"', "")))?;
+    headers.set(
+        "Content-Disposition",
+        &format!("inline; filename=\"{}\"", name.replace('"', "")),
+    )?;
     headers.set("Content-Length", &object.size().to_string())?;
     headers.set("ETag", &object.http_etag())?;
     if req.method() == Method::Head {

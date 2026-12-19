@@ -1,0 +1,32 @@
+Return-path: <SRS0=abcd=ef=example.org=bob@example.com>
+Original-recipient: rfc822;bob@example.com
+Received: from mail-in.example.org by mailgw.example.net (mailgw)
+	with SMTP id 00000000-0000-0000-0000-000000000000
+	for <bob@example.com>; Mon, 01 Jan 2024 00:00:02 GMT
+Received: from outbound.example.net (outbound.example.net [192.0.2.10])
+	by mail-in.example.org (Postfix) with ESMTPS id 0000000000
+	for <bob@example.com>; Mon, 01 Jan 2024 00:00:01 +0000 (UTC)
+Authentication-Results: mx.example.net; dmarc=pass header.from=example.org
+Authentication-Results: mx.example.net; dkim=pass header.d=example.org
+Received-SPF: pass (mx.example.net: domain of bob@example.com designates 192.0.2.10 as permitted sender) receiver=mx.example.net; client-ip=192.0.2.10; helo=outbound.example.net; envelope-from=bob@example.com
+DKIM-Signature: v=1; a=rsa-sha256; s=selector1; d=example.org; c=relaxed/relaxed;
+	h=From:To:Subject:Date; t=1704067200; x=1706659200;
+	bh=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=;
+	b=EXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATA
+	EXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATA
+	EXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATA
+	EXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATA
+	EXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATA
+	EXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATAEXAMPLESIGNATUREDATA
+	EXAMPLESIGNATUREDATA==;
+From: Alice Example <alice@example.org>
+Content-Type: text/plain;
+	charset=us-ascii
+Content-Transfer-Encoding: 7bit
+Mime-Version: 1.0
+Subject: Test
+Message-Id: <00000000-0000-0000-0000-000000000000@example.org>
+Date: Mon, 01 Jan 2024 00:00:00 +0000
+To: bob@example.com
+
+Test
