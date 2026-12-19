@@ -55,6 +55,20 @@ impl Data {
         self.db.mailbox_id_for_roll(account_id, roll).await
     }
 
+    /// Move an Email between Mailboxes by roll, returning the Mailboxes whose
+    /// membership changed. `None` means the Email stayed where it was.
+    pub async fn move_email_between_rolls(
+        &self,
+        account_id: &Id,
+        email_id: &Id,
+        from_roll: &str,
+        to_roll: &str,
+    ) -> Result<Option<Vec<Id>>> {
+        self.db
+            .move_email_between_rolls(account_id, email_id, from_roll, to_roll)
+            .await
+    }
+
     pub async fn thread_id_for_message_ids(
         &self,
         account_id: &Id,

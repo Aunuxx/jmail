@@ -464,6 +464,45 @@ async fn create_submission(
     )
     .await
     .map_err(|error| ("serverFail".to_owned(), Some(error.to_string())))?;
+
+    // The message is on its way, so the Email it came from stops being a draft:
+    // leave Drafts for Sent. An account with no Sent Mailbox keeps the Email
+    // where it is rather than losing the only record of what was sent.
+    if let Some(affected) = data
+        .move_email_between_rolls(account_id, &row.email_id, "drafts", "sent")
+        .await
+        .map_err(|error| ("serverFail".to_owned(), Some(error.to_string())))?
+    {
+        data.record_change(
+            api,
+            account_id,
+            "email",
+            &row.email_id,
+            "updated",
+            Some(&["mailboxIds".to_string()]),
+        )
+        .await
+        .map_err(|error| ("serverFail".to_owned(), Some(error.to_string())))?;
+        let properties = [
+            "totalEmails".to_string(),
+            "unreadEmails".to_string(),
+            "totalThreads".to_string(),
+            "unreadThreads".to_string(),
+        ];
+        for mailbox_id in affected {
+            data.record_change(
+                api,
+                account_id,
+                "mailbox",
+                &mailbox_id,
+                "updated",
+                Some(&properties),
+            )
+            .await
+            .map_err(|error| ("serverFail".to_owned(), Some(error.to_string())))?;
+        }
+    }
+
     let response = row
         .clone()
         .into_value()

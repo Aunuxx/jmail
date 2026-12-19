@@ -488,52 +488,71 @@ pub async fn set(
             for (property, value) in patch {
                 match property.as_str() {
                     "mailboxIds" => {
-                        if let Some(values) = value.as_object() {
-                            let mut new_mailbox_ids = HashMap::new();
-                            for (mailbox_id, is_present) in values {
-                                let parsed =
-                                    crate::types::internal::Id::try_from(mailbox_id.clone());
-                                match (parsed, is_present.as_bool()) {
-                                    (Ok(mailbox_id), Some(true))
-                                        if mailbox_ids.contains(&mailbox_id) =>
-                                    {
-                                        new_mailbox_ids.insert(mailbox_id, true);
-                                    }
-                                    (Ok(mailbox_id), Some(false))
-                                        if mailbox_ids.contains(&mailbox_id) => {}
-                                    _ => invalid_properties.push(property.clone()),
-                                }
+                        // RFC 8620 §3.4 and §5.3: an object-valued patch merges
+                        // into the stored object.  true adds a membership, false
+                        // and null remove it, and Mailboxes the patch leaves out
+                        // keep whatever they had.
+                        let Some(values) = value.as_object() else {
+                            mark_invalid(&mut invalid_properties, property);
+                            continue;
+                        };
+                        let mut changed = false;
+                        for (mailbox_id, is_present) in values {
+                            let Ok(mailbox_id) =
+                                crate::types::internal::Id::try_from(mailbox_id.clone())
+                            else {
+                                mark_invalid(&mut invalid_properties, property);
+                                continue;
+                            };
+                            if !mailbox_ids.contains(&mailbox_id) {
+                                mark_invalid(&mut invalid_properties, property);
+                                continue;
                             }
-                            if !new_mailbox_ids.is_empty() {
-                                if email.mailbox_ids != new_mailbox_ids {
-                                    email.mailbox_ids = new_mailbox_ids;
-                                    changed_properties.push("mailboxIds".to_owned());
+                            let present = match is_present {
+                                serde_json::Value::Bool(present) => *present,
+                                serde_json::Value::Null => false,
+                                _ => {
+                                    mark_invalid(&mut invalid_properties, property);
+                                    continue;
                                 }
+                            };
+                            changed |= if present {
+                                email.mailbox_ids.insert(mailbox_id, true) != Some(true)
                             } else {
-                                invalid_properties.push(property.clone());
-                            }
-                        } else {
-                            invalid_properties.push(property.clone());
+                                email.mailbox_ids.remove(&mailbox_id).is_some()
+                            };
+                        }
+                        if changed {
+                            changed_properties.push("mailboxIds".to_owned());
                         }
                     }
                     "keywords" => {
-                        if let Some(values) = value.as_object() {
-                            let mut new_keywords = HashMap::new();
-                            for (keyword, is_present) in values {
-                                if !valid_keyword(keyword) || !is_present.is_boolean() {
-                                    invalid_properties.push(property.clone());
+                        let Some(values) = value.as_object() else {
+                            mark_invalid(&mut invalid_properties, property);
+                            continue;
+                        };
+                        let mut changed = false;
+                        for (keyword, is_present) in values {
+                            if !valid_keyword(keyword) {
+                                mark_invalid(&mut invalid_properties, property);
+                                continue;
+                            }
+                            let present = match is_present {
+                                serde_json::Value::Bool(present) => *present,
+                                serde_json::Value::Null => false,
+                                _ => {
+                                    mark_invalid(&mut invalid_properties, property);
                                     continue;
                                 }
-                                if is_present.as_bool() == Some(true) {
-                                    new_keywords.insert(keyword.clone(), true);
-                                }
-                            }
-                            if email.keywords != new_keywords {
-                                email.keywords = new_keywords;
-                                changed_properties.push("keywords".to_owned());
-                            }
-                        } else {
-                            invalid_properties.push(property.clone());
+                            };
+                            changed |= if present {
+                                email.keywords.insert(keyword.clone(), true) != Some(true)
+                            } else {
+                                email.keywords.remove(keyword).is_some()
+                            };
+                        }
+                        if changed {
+                            changed_properties.push("keywords".to_owned());
                         }
                     }
                     property if property.starts_with("mailboxIds/") => {
@@ -541,7 +560,7 @@ pub async fn set(
                         let mailbox_id = unescape_json_pointer(raw_id);
                         let Ok(mailbox_id) = crate::types::internal::Id::try_from(mailbox_id)
                         else {
-                            invalid_properties.push(property.to_owned());
+                            mark_invalid(&mut invalid_properties, property);
                             continue;
                         };
                         // RFC 8620 §5.3: a null patch value removes the entry;
@@ -550,12 +569,12 @@ pub async fn set(
                             serde_json::Value::Null | serde_json::Value::Bool(false) => true,
                             serde_json::Value::Bool(true) => false,
                             _ => {
-                                invalid_properties.push(property.to_owned());
+                                mark_invalid(&mut invalid_properties, property);
                                 continue;
                             }
                         };
                         if !mailbox_ids.contains(&mailbox_id) {
-                            invalid_properties.push(property.to_owned());
+                            mark_invalid(&mut invalid_properties, property);
                             continue;
                         }
                         let existed = email.mailbox_ids.remove(&mailbox_id).is_some();
@@ -570,14 +589,14 @@ pub async fn set(
                         let keyword =
                             unescape_json_pointer(property.trim_start_matches("keywords/"));
                         if !valid_keyword(&keyword) {
-                            invalid_properties.push(property.to_owned());
+                            mark_invalid(&mut invalid_properties, property);
                             continue;
                         }
                         let remove = match value {
                             serde_json::Value::Null | serde_json::Value::Bool(false) => true,
                             serde_json::Value::Bool(true) => false,
                             _ => {
-                                invalid_properties.push(property.to_owned());
+                                mark_invalid(&mut invalid_properties, property);
                                 continue;
                             }
                         };
@@ -589,7 +608,7 @@ pub async fn set(
                             changed_properties.push(property.to_owned());
                         }
                     }
-                    _ => invalid_properties.push(property.clone()),
+                    _ => mark_invalid(&mut invalid_properties, property),
                 }
             }
             if !invalid_properties.is_empty() {
@@ -601,8 +620,10 @@ pub async fn set(
             }
             // Checked once the whole patch is applied: a move removes one
             // mailbox and adds another in the same patch, so the email is
-            // briefly mailbox-less partway through the loop.
-            if email.mailbox_ids.is_empty() {
+            // briefly mailbox-less partway through the loop.  An Email with no
+            // Mailbox is unreachable through Email/get, so it is rejected
+            // rather than left as a row nothing can find.
+            if !email.mailbox_ids.values().any(|present| *present) {
                 not_updated.insert(
                     id.clone(),
                     serde_json::json!({"type":"invalidProperties","properties":["mailboxIds"]}),
@@ -751,6 +772,15 @@ pub async fn set(
         "destroyed": destroyed,
         "notDestroyed": not_destroyed
     })))
+}
+
+/// Record a rejected patch property once.  A patch may name the same
+/// object-valued property several times over, and an invalidProperties
+/// response lists each offending property a single time.
+fn mark_invalid(invalid_properties: &mut Vec<String>, property: &str) {
+    if !invalid_properties.iter().any(|name| name == property) {
+        invalid_properties.push(property.to_owned());
+    }
 }
 
 fn email_set_error(error_type: &str, description: Option<&str>) -> Responses {
